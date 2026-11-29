@@ -89,7 +89,7 @@ public class ResearchDialog extends BaseDialog{
                     t.table(Tex.button, in -> {
                         in.defaults().width(300f).height(60f);
                         for(TechNode node : TechTree.roots){
-                            if(node.requiresUnlock && !node.content.unlockedHost() && node != getPrefRoot()) continue;
+                            if(node == Planets.erekir.techTree || (node.requiresUnlock && !node.content.unlockedHost() && node != getPrefRoot())) continue;
 
                             //TODO toggle
                             in.button(node.localizedName(), node.icon(), Styles.flatTogglet, iconMed, () -> {
@@ -106,7 +106,7 @@ public class ResearchDialog extends BaseDialog{
 
                 addCloseButton();
             }}.show();
-        }).visible(() -> showTechSelect = TechTree.roots.count(node -> !(node.requiresUnlock && !node.content.unlockedHost())) > 1).minWidth(300f);
+        }).visible(() -> showTechSelect = TechTree.roots.count(node -> node != Planets.erekir.techTree && !(node.requiresUnlock && !node.content.unlockedHost())) > 1).minWidth(300f);
 
         margin(0f).marginBottom(8);
         cont.stack(titleTable, view = new View(), itemDisplay = new ItemsDisplay()).grow();
@@ -126,7 +126,7 @@ public class ResearchDialog extends BaseDialog{
                 ui.planet.state.planet :
                 state.isCampaign() ? state.rules.sector.planet : null;
 
-            if(currPlanet != null && currPlanet.techTree != null){
+            if(currPlanet != null && currPlanet != Planets.erekir && currPlanet.techTree != null){
                 switchTree(currPlanet.techTree);
             }
             rebuildItems();

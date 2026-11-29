@@ -79,7 +79,6 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     public Table sectorTop = new Table(), notifs = new Table(), expandTable = new Table();
     public Label hoverLabel = new Label("");
 
-    private Texture[] planetTextures;
     private Element mainView;
     private SectorSelectDialog selectDialog = new SectorSelectDialog();
     /** V2.5: Planet Power View overlay state ("电力视野") for cross-sector power grid management. */
@@ -114,7 +113,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         shouldPause = true;
         state.planet = content.getByName(ContentType.planet, Core.settings.getString("lastplanet", "serpulo"));
-        if(state.planet == null) state.planet = Planets.serpulo;
+        if(state.planet == null || state.planet == Planets.erekir) state.planet = Planets.serpulo;
 
         clampZoom();
 
@@ -213,41 +212,14 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         shown(this::setup);
 
-        //show selection of Erekir/Serpulo campaign if the user has no bases, and hasn't selected yet (essentially a "have they played campaign before" check)
+        // Enter Serpulo directly on first campaign open (Erekir campaign entry is hidden).
         shown(() -> {
             if(!net.isConnectedClient() && !settings.getBool("campaignselect") && !content.planets().contains(p -> p.sectors.contains(Sector::hasBase))){
-                var diag = new BaseDialog("@campaign.select");
-
-                Planet[] selected = {null};
-                var group = new ButtonGroup<>();
-                group.setMinCheckCount(0);
-                state.planet = Planets.sun;
-                Planet[] choices = {Planets.serpulo, Planets.erekir};
-                int i = 0;
-                for(var planet : choices){
-                    TextureRegion tex = new TextureRegion(planetTextures[i]);
-
-                    diag.cont.button(b -> {
-                        b.top();
-                        b.add(planet.localizedName).color(Pal.accent).style(Styles.outlineLabel);
-                        b.row();
-                        b.image(new TextureRegionDrawable(tex)).grow().scaling(Scaling.fit);
-                    }, Styles.togglet, () -> selected[0] = planet).size(mobile ? 220f : 320f).group(group);
-                    i ++;
-                }
-
-                diag.cont.row();
-                diag.cont.label(() -> selected[0] == null ? "@campaign.none" : "@campaign." + selected[0].name).labelAlign(Align.center).style(Styles.outlineLabel).width(440f).wrap().colspan(2);
-
-                diag.buttons.button("@ok", Icon.ok, () -> {
-                    state.planet = selected[0];
-                    lookAt(state.planet.getStartSector());
-                    selectSector(state.planet.getStartSector());
-                    settings.put("campaignselect", true);
-                    diag.hide();
-                }).size(300f, 64f).disabled(b -> selected[0] == null);
-
-                app.post(diag::show);
+                state.planet = Planets.serpulo;
+                settings.put("lastplanet", Planets.serpulo.name);
+                settings.put("campaignselect", true);
+                lookAt(state.planet.getStartSector());
+                selectSector(state.planet.getStartSector());
             }else if(hadSerpuloRemaps && settings.getBoolOnce("serpulo-remaps-notice")){
                 var diag = new BaseDialog("@campaign.rework.title");
                 diag.cont.add("@campaign.rework.serpulo").labelAlign(Align.center).growX().wrap().maxWidth(500f);
@@ -256,16 +228,6 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 app.post(diag::show);
             }
         });
-
-        planetTextures = new Texture[2];
-        String[] names = {"sprites/planets/serpulo.png", "sprites/planets/erekir.png"};
-        for(int i = 0; i < names.length; i++){
-            int fi = i;
-            assets.load(names[i], Texture.class, new TextureParameter(){{
-                minFilter = magFilter = TextureFilter.linear;
-            }}).loaded = t -> planetTextures[fi] = t;
-            assets.finishLoadingAsset(names[i]);
-        }
 
         // Pre-warm planet FBO, bloom buffers, and 3D shaders once after startup so clicking Campaign has no cold-start hitch.
         Events.on(ClientLoadEvent.class, e -> Core.app.post(this::prewarm));
@@ -473,7 +435,8 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         hovered = null;
         launching = false;
         this.listener = listener;
-        this.launchCandidates = (launchCandidates == null ? sector.planet.launchCandidates : launchCandidates);
+        Seq<Planet> rawCandidates = (launchCandidates == null ? sector.planet.launchCandidates : launchCandidates);
+        this.launchCandidates = rawCandidates == null ? new Seq<>() : rawCandidates.select(p -> p != Planets.erekir);
         launchSector = sector;
 
         //automatically select next planets;
@@ -669,7 +632,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         //preset sectors can only be selected once unlocked
         if(sector.preset != null && sector.preset.requireUnlock){
             TechNode node = sector.preset.techNode;
-            return sector.preset.unlocked() || node == null || node.parent == null || (node.parent.content.unlocked() && (!(node.parent.content instanceof SectorPreset preset) || preset.sector.hasBase()));
+            boolean unlocked = sector.preset.unlocked() || node == null || node.parent == null || (node.parent.content.unlocked() && (!(node.parent.content instanceof SectorPreset preset) || preset.sector.hasBase()));
+            if(!unlocked) return false;
+            return mode == planetLaunch || !sector.planet.allowLaunchToNumbered || sector.near().contains(s -> s.hasBase() && !s.isAttacked());
         }
 
         return mode == planetLaunch ? sector.planet.generator.allowAcceleratorLanding(sector) : sector.planet.generator.allowLanding(sector);
@@ -681,7 +646,10 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         Sector actualLaunchSector = (launchSector != null && launchSector.planet == to.planet ? launchSector : null);
 
         Sector candidate = to.planet.generator.findLaunchCandidate(to, actualLaunchSector);
-        return candidate == null && actualLaunchSector != null && (mode == planetLaunch || !actualLaunchSector.isAttacked()) ? actualLaunchSector : candidate;
+        if(to.planet.allowLaunchToNumbered){
+            return candidate;
+        }
+        return candidate == null && actualLaunchSector != null && !actualLaunchSector.isAttacked() ? actualLaunchSector : candidate;
     }
 
     boolean showing(){
@@ -1220,7 +1188,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     }
 
     boolean selectable(Planet planet){
-        if(planet.removed) return false;
+        if(planet == null || planet.removed || planet == Planets.erekir) return false;
         if(mode == select || mode == conveyorSelect || mode == troopLaunchSelect) return planet == state.planet;
         if(mode == planetLaunch) return launchSector != null && (launchCandidates.contains(planet) || (planet == launchSector.planet && planet.allowSelfSectorLaunch));
         return (planet.alwaysUnlocked && planet.isLandable()) || planet.sectors.contains(Sector::hasBase) || debugSelect;
@@ -1432,11 +1400,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         }),
         buttons,
 
-        // planet selection
+        // campaign sidebar (planet switcher removed; Erekir campaign entry is hidden)
         new Table(t -> {
             t.top().left();
-            ScrollPane pane = new ScrollPane(null, Styles.smallPane);
-            t.add(pane).colspan(2).row();
             t.button("@campaign.difficulty", Icon.bookSmall, () -> {
                 Vars.ui.campaignRules.show(state.planet);
             }).margin(12f).size(208f, 40f).padTop(12f).visible(() -> state.planet.allowCampaignRules && mode != planetLaunch && !net.isConnectedClient()).row();
@@ -1483,30 +1449,6 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 updateSelected();
             }).margin(12f).size(208f, 40f).padTop(4f).checked(b -> troopViewMode).visible(() -> mode == look).row();
             t.add().height(64f); //padding for close button
-            Table starsTable = new Table(Styles.black);
-            pane.setWidget(starsTable);
-            pane.setScrollingDisabled(true, false);
-
-            int starCount = 0;
-            for(Planet star : content.planets()){
-                if(star.solarSystem != star || !content.planets().contains(p -> p.solarSystem == star && selectable(p))) continue;
-
-                starCount++;
-                if(starCount > 1) starsTable.add(star.localizedName).padLeft(10f).padBottom(10f).padTop(10f).left().width(190f).row();
-                Table planetTable = new Table();
-                planetTable.margin(4f); //less padding
-                starsTable.add(planetTable).left().row();
-                for(Planet planet : content.planets()){
-                    if(planet.solarSystem == star && selectable(planet)){
-                        Button planetButton = planetTable.button(planet.localizedName, Icon.icons.get(planet.icon + "Small", Icon.icons.get(planet.icon, Icon.commandRallySmall)), Styles.flatTogglet, () -> {
-                            viewPlanet(planet, false);
-                        }).width(200).height(40).update(bb -> bb.setChecked(state.planet == planet)).with(w -> w.marginLeft(10f)).get();
-                        planetButton.getChildren().get(1).setColor(planet.iconColor);
-                        planetButton.setColor(planet.iconColor);
-                        planetTable.background(Tex.pane).row();
-                    }
-                }
-            }
         }).visible(() -> mode != select && mode != conveyorSelect && mode != troopLaunchSelect),
 
         new Table(c -> expandTable = c)).grow();
@@ -1645,6 +1587,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     }
 
     public void viewPlanet(Planet planet, boolean pan){
+        if(planet == null || planet == Planets.erekir) return;
         if(state.planet != planet){
             selected = null;
             powerLinkSource = null;
@@ -2209,7 +2152,11 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             if(sector.hasBase()){
                 MultiSectorCoordinator.get().requestGuestSwitchSector(sector);
             }else{
-                MultiSectorCoordinator.get().requestGuestLaunchSector(findLauncher(sector), sector);
+                Sector from = findLauncher(sector);
+                if(from == null && sector != sector.planet.getStartSector() && !debugSelect){
+                    return;
+                }
+                MultiSectorCoordinator.get().requestGuestLaunchSector(from, sector);
             }
             hide();
             return;
@@ -2238,6 +2185,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             Sector from = findLauncher(sector);
 
             if(from == null){
+                if(sector != sector.planet.getStartSector() && !debugSelect){
+                    return;
+                }
                 //clear loadout information, so only the basic loadout gets used
                 universe.clearLoadoutInfo();
                 //free launch.

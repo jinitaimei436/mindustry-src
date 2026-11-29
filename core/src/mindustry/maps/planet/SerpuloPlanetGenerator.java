@@ -89,7 +89,7 @@ public class SerpuloPlanetGenerator extends PlanetGenerator{
     }
 
     public boolean allowNumberedLaunch(Sector s){
-        return s.hasBase() && !s.isAttacked() && (s.info.bestCoreType.size >= 4 || s.isBeingPlayed() && state.rules.defaultTeam.cores().contains(b -> b.block.size >= 4));
+        return s.hasBase() && !s.isAttacked();
     }
 
     @Override
@@ -99,25 +99,34 @@ public class SerpuloPlanetGenerator extends PlanetGenerator{
 
     @Override
     public @Nullable Sector findLaunchCandidate(Sector destination, @Nullable Sector selected){
-        if(destination.preset == null || !destination.preset.requireUnlock){
-            if(selected != null && selected.isNear(destination) && allowNumberedLaunch(selected)){
-                return selected;
-            }else{
-                return destination.near().find(this::allowNumberedLaunch);
-            }
-        }else{
-            return super.findLaunchCandidate(destination, selected);
+        // Without an Interplanetary Accelerator, cores may only launch from an adjacent friendly non-attacked sector.
+        if(selected != null && selected.planet == destination.planet && selected.isNear(destination) && allowNumberedLaunch(selected)){
+            return selected;
         }
+        return destination.near().find(this::allowNumberedLaunch);
     }
 
     @Override
     public void getLockedText(Sector hovered, StringBuilder out){
-        if((hovered.preset == null || !hovered.preset.requireUnlock) && hovered.near().contains(Sector::hasBase)){
-            if(hovered.isShielded()){
-                out.append("[red]").append(Iconc.defense).append("[]").append(Core.bundle.get("sector.shielded"));
-            }else{
-                out.append("[red]").append(Iconc.cancel).append("[]").append(Blocks.coreFoundation.emoji()).append(Core.bundle.get("sector.foundationrequired"));
+        if(hovered.isShielded() && hovered.near().contains(Sector::hasBase)){
+            out.append("[red]").append(Iconc.defense).append("[]").append(Core.bundle.get("sector.shielded"));
+            return;
+        }
+
+        if(hovered.preset != null && hovered.preset.requireUnlock){
+            var node = hovered.preset.techNode;
+            boolean techUnlocked = hovered.preset.unlocked() || node == null || node.parent == null
+                || (node.parent.content.unlocked() && (!(node.parent.content instanceof SectorPreset parentPreset) || parentPreset.sector.hasBase()));
+            if(!techUnlocked){
+                super.getLockedText(hovered, out);
+                return;
             }
+        }
+
+        if(hovered.near().contains(Sector::hasBase) && !hovered.near().contains(this::allowNumberedLaunch)){
+            out.append("[red]").append(Iconc.cancel).append("[]相邻区块正受攻击");
+        }else if(hovered.preset != null && hovered.preset.requireUnlock){
+            out.append("[lightgray]").append(Iconc.lock).append(" 需先占领相邻区块");
         }else{
             super.getLockedText(hovered, out);
         }

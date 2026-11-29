@@ -1,5 +1,6 @@
 package mindustry.content;
 
+import arc.util.*;
 import mindustry.maps.*;
 import mindustry.type.*;
 
@@ -21,12 +22,19 @@ public class SectorPresets{
 
         groundZero = new SectorPreset("groundZero", serpulo, 15){{
             alwaysUnlocked = true;
-            addStartingItems = true;
             captureWave = 10;
             difficulty = 1;
-            overrideLaunchDefaults = true;
-            noLighting = true;
-            startWaveTimeMultiplier = 3f;
+            rules = r -> {
+                r.winWave = captureWave;
+                r.waves = true;
+                r.waveTimer = true;
+                r.waitEnemies = false;
+                r.limitMapArea = false;
+                r.mission = null;
+                r.objectives.clear();
+                r.initialWaveSpacing = 0f;
+                if(r.waveSpacing <= 0f) r.waveSpacing = 2f * Time.toMinutes;
+            };
         }};
 
         saltFlats = new SectorPreset("saltFlats", serpulo, 101){{

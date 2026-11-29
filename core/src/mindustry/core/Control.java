@@ -477,6 +477,21 @@ public class Control implements ApplicationListener, Loadable{
                     state.rules.sector = sector;
                     state.rules.cloudColor = sector.planet.landCloudColor;
 
+                    if(sector.preset == SectorPresets.groundZero){
+                        for(Tile tile : world.tiles){
+                            if(tile.block() == Blocks.worldProcessor || tile.block() == Blocks.worldCell || tile.block() == Blocks.worldMessage || tile.block() == Blocks.worldSwitch){
+                                tile.remove();
+                            }
+                        }
+                        state.rules.objectives.clear();
+                        state.markers.clear();
+                        state.rules.mission = null;
+                        state.rules.limitMapArea = false;
+                        if(!sector.isCaptured() && state.rules.waves){
+                            state.rules.waveTimer = true;
+                        }
+                    }
+
                     //if there is no base, simulate a new game and place the right loadout at the spawn position
                     //(skip reset when entering an active V3.9 coreless beachhead sector)
                     if(!beachheadEntry && (state.rules.defaultTeam.cores().isEmpty() || hadNoCore)){

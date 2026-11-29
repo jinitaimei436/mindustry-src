@@ -278,7 +278,10 @@ public class Logic implements ApplicationListener{
         Events.fire(new PlayEvent());
 
         //add starting items
-        if(!state.isCampaign() || !state.rules.sector.planet.allowLaunchLoadout || (state.rules.sector.preset != null && state.rules.sector.preset.addStartingItems)){
+        boolean freshFreeLaunch = state.isCampaign()
+            && (state.rules.sector.info.origin == null || state.rules.sector.info.origin == state.rules.sector)
+            && universe.getLaunchResources().total == 0;
+        if(!state.isCampaign() || !state.rules.sector.planet.allowLaunchLoadout || (state.rules.sector.preset != null && state.rules.sector.preset.addStartingItems) || freshFreeLaunch){
             for(TeamData team : state.teams.getActive()){
                 if(team.hasCore()){
                     CoreBuild entity = team.core();

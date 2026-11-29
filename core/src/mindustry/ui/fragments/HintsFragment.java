@@ -27,11 +27,11 @@ import mindustry.world.meta.*;
 import static mindustry.Vars.*;
 
 public class HintsFragment{
-    private static final Boolp isTutorial = () -> Vars.state.rules.sector == SectorPresets.groundZero.sector;
+    private static final Boolp isTutorial = () -> false;
     private static final float foutTime = 0.6f;
 
     /** All hints to be displayed in the game. */
-    public Seq<Hint> hints = new Seq<>().add(DefaultHint.values()).as();
+    public Seq<Hint> hints = new Seq<>();
 
     @Nullable Hint current;
     Group group = new WidgetGroup();
@@ -40,66 +40,7 @@ public class HintsFragment{
     Table last;
 
     public void build(Group parent){
-        group.setFillParent(true);
-        group.touchable = Touchable.childrenOnly;
-        group.visibility = () -> Core.settings.getBool("hints", true) && ui.hudfrag.shown();
-        group.update(() -> {
-            if(current != null){
-                //current got completed
-                if(current.complete()){
-                    complete();
-                }else if(!current.show()){ //current became hidden
-                    hide();
-                }
-            }else if(hints.size > 0){
-                //check one hint each frame to see if it should be shown.
-                Hint hint = hints.find(Hint::show);
-                if(hint != null && hint.complete()){
-                    hints.remove(hint);
-                }else if(hint != null && !renderer.isCutscene() && state.isGame() && control.saves.getTotalPlaytime() > 8000){
-                    display(hint);
-                }else{
-                    //moused over a derelict structure
-                    var build = world.buildWorld(Core.input.mouseWorldX(), Core.input.mouseWorldY());
-                    if(build != null && build.team == Team.derelict){
-                        events.add("derelictmouse");
-                    }
-                }
-            }
-        });
-        parent.addChild(group);
-
-        checkNext();
-
-        Events.on(BlockBuildEndEvent.class, event -> {
-            if(!event.breaking && event.unit == player.unit()){
-                placedBlocks.add(event.tile.block());
-            }
-
-            if(event.breaking){
-                events.add("break");
-            }
-        });
-
-        Events.run(Trigger.cannotUpgrade, () -> events.add("cannotupgrade"));
-        Events.run(Trigger.fireCreate, () -> events.add("fire"));
-
-        Events.on(ResetEvent.class, e -> {
-            placedBlocks.clear();
-            events.clear();
-        });
-
-        Events.on(BuildingCommandEvent.class, e -> {
-            if(e.building instanceof PayloadBlockBuild<?>){
-                events.add("factorycontrol");
-            }
-        });
-
-        Events.on(BlockBuildBeginEvent.class, e -> {
-            if(e.unit == player.unit() && e.tile.build instanceof ConstructBuild c && c.prevBuild != null && c.prevBuild.contains(b -> b.team == Team.derelict)){
-                events.add("derelictbreak");
-            }
-        });
+        // Vanilla tutorial & hint popups disabled; Ground Zero plays as a normal campaign sector.
     }
 
     void checkNext(){

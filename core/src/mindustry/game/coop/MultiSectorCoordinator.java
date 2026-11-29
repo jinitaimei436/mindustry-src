@@ -881,6 +881,13 @@ public class MultiSectorCoordinator{
             sendHostControl(con, CTRL_DENIED, out -> out.writeUTF("目标区块不存在"));
             return;
         }
+        if(target.planet.allowLaunchToNumbered && target != target.planet.getStartSector() && !target.hasBase()){
+            Sector origin = findSector(planetName, originId);
+            if(origin == null || !origin.hasBase() || origin.isAttacked() || !origin.isNear(target)){
+                sendHostControl(con, CTRL_DENIED, out -> out.writeUTF("无行星发射器时核心只能发射到相邻区块"));
+                return;
+            }
+        }
         if(state.hasSector() && state.getSector() == target){
             reattachGuestToHostSector(con, sender, target);
             broadcastOccupancyAndSectorSummaries();

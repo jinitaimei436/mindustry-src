@@ -94,7 +94,13 @@ public class FileMapGenerator implements WorldGenerator{
         //TODO: unsure if indexer even works at this stage
         Block coreTypeToUse = state.rules.defaultTeam.cores().isEmpty() ? sector.planet.defaultCore : state.rules.defaultTeam.core().block;
 
+        boolean stripTutorial = preset == SectorPresets.groundZero;
+
         for(Tile tile : tiles){
+            if(stripTutorial && (tile.block() == Blocks.worldProcessor || tile.block() == Blocks.worldCell || tile.block() == Blocks.worldMessage || tile.block() == Blocks.worldSwitch)){
+                tile.remove();
+                continue;
+            }
 
             if(tile.overlay() == Blocks.spawn){
                 int rad = 10;
@@ -134,6 +140,13 @@ public class FileMapGenerator implements WorldGenerator{
                     tile.build.items.add(state.rules.loadout);
                 }
             }
+        }
+
+        if(stripTutorial){
+            state.rules.objectives.clear();
+            state.markers.clear();
+            state.rules.mission = null;
+            state.rules.limitMapArea = false;
         }
 
         if(!anyCores){

@@ -78,7 +78,12 @@ public abstract class PlanetGenerator extends BasicGenerator implements HexMeshe
         }else{
             Sector launchSector = selected != null && selected.planet == destination.planet && selected.hasBase() && !selected.isAttacked() ? selected : null;
             //directly nearby.
-            if(destination.near().contains(launchSector)) return launchSector;
+            if(launchSector != null && destination.isNear(launchSector)) return launchSector;
+
+            if(destination.planet.allowLaunchToNumbered){
+                // Without an Interplanetary Accelerator, only adjacent non-attacked friendly sectors may launch cores.
+                return destination.near().find(s -> s.hasBase() && !s.isAttacked());
+            }
 
             Sector launchFrom = launchSector;
             if(launchFrom == null || destination.preset == null){

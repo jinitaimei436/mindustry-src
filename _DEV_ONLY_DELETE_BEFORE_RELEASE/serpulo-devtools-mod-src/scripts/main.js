@@ -20,8 +20,13 @@
     var Seq = Packages.arc.struct.Seq;
     var Table = Packages.arc.scene.ui.layout.Table;
     var ScrollPane = Packages.arc.scene.ui.ScrollPane;
+    var Label = Packages.arc.scene.ui.Label;
+    var Image = Packages.arc.scene.ui.Image;
     var Touchable = Packages.arc.scene.event.Touchable;
     var Scl = Packages.arc.scene.ui.layout.Scl;
+    var Runnable = java.lang.Runnable;
+    var Cons = Packages.arc.func.Cons;
+    var Floatp = Packages.arc.func.Floatp;
     var Vars = Packages.mindustry.Vars;
     var EventType = Packages.mindustry.game.EventType;
     var Groups = Packages.mindustry.gen.Groups;
@@ -60,7 +65,7 @@
 
     function saveFloat(key, val){
         cfg[key] = val;
-        Core.settings.put(PREF_PREFIX + key, new java.lang.Float(val));
+        Core.settings.put(PREF_PREFIX + key, java.lang.Float.valueOf(val));
     }
 
     // ==================== 运行时状态 ====================
@@ -98,6 +103,52 @@
         try{
             Log.err(TAG + " " + where + ": " + err);
         }catch(ignore){}
+    }
+
+    // 显式封装 Java 函数式接口，彻底消除 Rhino 下的重载方法歧义与未捕获异常闪退
+    function run(fn){
+        return new Runnable({
+            run: function(){
+                try{
+                    fn();
+                }catch(e){
+                    safeLogErr("run", e);
+                    toast("[scarlet]DEV 操作异常: " + e);
+                }
+            }
+        });
+    }
+
+    function runSilent(fn){
+        return new Runnable({
+            run: function(){
+                try{
+                    fn();
+                }catch(e){
+                    safeLogErr("runSilent", e);
+                }
+            }
+        });
+    }
+
+    function cons(fn){
+        return new Cons({
+            get: function(arg){
+                try{
+                    fn(arg);
+                }catch(e){
+                    safeLogErr("cons", e);
+                }
+            }
+        });
+    }
+
+    function makeLabel(text, wrap){
+        var lbl = new Label(String(text), Styles.defaultLabel);
+        if(wrap){
+            lbl.setWrap(true);
+        }
+        return lbl;
     }
 
     // ==================== 1. 科技树全解锁 ====================
@@ -385,7 +436,7 @@
             sec.info.wasCaptured = true;
             sec.saveInfo();
 
-            Core.app.post(function(){
+            Core.app.post(runSilent(function(){
                 try{
                     if(Vars.state.isGame() && Vars.state.hasSector() && Vars.state.getSector() == sec){
                         Vars.control.saves.saveSector(sec);
@@ -394,7 +445,7 @@
                 }catch(err){
                     safeLogErr("finalizeCleanCapture.save", err);
                 }
-            });
+            }));
         }catch(e){
             safeLogErr("finalizeCleanCaptureOnWorldLoad", e);
         }
@@ -405,14 +456,16 @@
         var clamped = Mathf.clamp(scale, 0.25, 16.0);
         saveFloat("timeScale", clamped);
         try{
-            Time.setDeltaProvider(function(){
-                var result = Core.graphics.getDeltaTime() * 60.0;
-                if(java.lang.Float.isNaN(result) || java.lang.Float.isInfinite(result)){
-                    result = 1.0;
+            Time.setDeltaProvider(new Floatp({
+                get: function(){
+                    var result = Core.graphics.getDeltaTime() * 60.0;
+                    if(java.lang.Float.isNaN(result) || java.lang.Float.isInfinite(result)){
+                        result = 1.0;
+                    }
+                    var base = Mathf.clamp(result, 0.0001, Vars.maxDeltaClient);
+                    return base * cfg.timeScale;
                 }
-                var base = Mathf.clamp(result, 0.0001, Vars.maxDeltaClient);
-                return base * cfg.timeScale;
-            });
+            }));
         }catch(e){
             safeLogErr("applyTimeScale", e);
         }
@@ -528,11 +581,11 @@
                 }
             }
             // 己方单位瞬间回满血
-            Groups.unit.each(function(u){
+            Groups.unit.each(cons(function(u){
                 if(u != null && u.team == team && u.health < u.maxHealth){
                     u.health = u.maxHealth;
                 }
-            });
+            }));
         }catch(ignore){}
     }
 
@@ -541,11 +594,11 @@
             if(!Vars.state.isGame()) return;
             var pTeam = Vars.player.team();
             var toKill = new Seq();
-            Groups.unit.each(function(u){
+            Groups.unit.each(cons(function(u){
                 if(u != null && u.team != pTeam){
                     toKill.add(u);
                 }
-            });
+            }));
             for(var i = 0; i < toKill.size; i++){
                 toKill.get(i).kill();
             }
@@ -721,191 +774,219 @@
 
     // ==================== 6. 开发者面板 UI 构建 ====================
     function addToggleRow(table, labelText, key, onChanged){
-        table.table(Tex.button, function(row){
-            row.left().margin(6);
-            row.add(labelText).growX().left().wrap();
-            row.button(cfg[key] ? "[#84f491]已开启[]" : "[lightgray]已关闭[]", Styles.togglet, function(){
+        var row = new Table();
+        row.setBackground(Tex.button);
+        row.left().margin(6);
+        row.add(makeLabel(labelText, true)).growX().left().padRight(8);
+        var toggleBtn = row.button(
+            cfg[key] ? "[#84f491]已开启[]" : "[lightgray]已关闭[]",
+            Styles.togglet,
+            run(function(){
                 var next = !cfg[key];
                 saveBool(key, next);
+                toggleBtn.setText(next ? "[#84f491]已开启[]" : "[lightgray]已关闭[]");
+                toggleBtn.setChecked(next);
                 if(onChanged) onChanged(next);
-                rebuildDevDialogBody();
-            }).size(110, 42).checked(cfg[key]);
-        }).growX().padBottom(4).row();
+            })
+        ).size(110, 42).get();
+        toggleBtn.setChecked(!!cfg[key]);
+        table.add(row).growX().padBottom(4).row();
     }
 
     function addActionButton(table, labelText, icon, colorTag, onClick){
-        table.button((colorTag ? colorTag : "") + labelText, icon, function(){
-            onClick();
-        }).growX().height(46).padBottom(5).row();
+        var title = (colorTag ? colorTag : "") + labelText;
+        var cb = run(onClick);
+        var cell = (icon != null)
+            ? table.button(title, icon, Styles.defaultt, cb)
+            : table.button(title, Styles.defaultt, cb);
+        cell.growX().height(46).padBottom(5).row();
     }
 
     var dialogBodyRef = null;
 
     function rebuildDevDialogBody(){
         if(dialogBodyRef == null) return;
-        var body = dialogBodyRef;
-        body.clear();
-        body.top().left().defaults().growX().left();
+        try{
+            var body = dialogBodyRef;
+            body.clear();
+            body.top().left().defaults().growX().left();
 
-        if(currentTab === "build"){
-            body.add("[accent]── 建造与科技作弊 ──").padBottom(6).row();
-            addToggleRow(body, "建造不消耗资源（免费建造）", "freeBuild", function(){
-                applyRulesLive();
-                toast(cfg.freeBuild ? "免费建造已开启" : "免费建造已关闭");
-            });
-            addToggleRow(body, "无限瞬建（瞬间完工 + 25× 建造速度）", "instantBuild", function(){
-                applyRulesLive();
-                toast(cfg.instantBuild ? "无限瞬建已开启" : "无限瞬建已关闭");
-            });
-            addToggleRow(body, "无视指挥点数 / 单位上限", "unlimitedCap", function(){
-                applyRulesLive();
-                toast(cfg.unlimitedCap ? "已关闭指挥点数/单位上限限制" : "已恢复正常指挥点数限制");
-            });
-            addToggleRow(body, "解锁星图调试选择（debugSelect）", "sandboxVisible", function(){
-                applyRulesLive();
-                toast(cfg.sandboxVisible ? "星图 debugSelect 已开启" : "星图 debugSelect 已关闭");
-            });
-            addToggleRow(body, "启动时自动解锁全科技树", "autoUnlockTech", function(on){
-                if(on) unlockAllTechTree(false);
-            });
-            addActionButton(body, "立即解锁全部科技树与内容", Icon.tree, "[accent]", function(){
-                unlockAllTechTree(false);
-            });
-        }else if(currentTab === "campaign"){
-            body.add("[accent]── 战役星图与占领控制 ──").padBottom(6).row();
-            addToggleRow(body, "自动解锁并占领赛普罗全部区块", "autoCaptureSerpulo", function(on){
-                if(on){
-                    serpuloAllCapturedSynced = false;
-                    captureAllSerpuloSectors(false, false);
-                }
-            });
-            addActionButton(body, "立即全占领赛普罗全部区块", Icon.planet, "[#84f491]", function(){
-                serpuloAllCapturedSynced = false;
-                captureAllSerpuloSectors(false, true);
-            });
-            addActionButton(body, "立即赢得并占领当前所在区块", Icon.ok, "[#84f491]", function(){
-                captureCurrentSectorNow();
-            });
-            addActionButton(body, "将星图当前选中区块设为敌占区（测抢滩/防空）", Icon.warning, "[scarlet]", function(){
-                var target = (Vars.ui != null && Vars.ui.planet != null) ? Vars.ui.planet.selected : null;
-                if(target == null && Vars.state.isCampaign() && Vars.state.hasSector()){
-                    var near = Vars.state.getSector().near();
-                    if(near != null && near.size > 0){
-                        target = near.first();
+            if(currentTab === "build"){
+                body.add(makeLabel("[accent]── 建造与科技作弊 ──", false)).padBottom(6).row();
+                addToggleRow(body, "建造不消耗资源（免费建造）", "freeBuild", function(){
+                    applyRulesLive();
+                    toast(cfg.freeBuild ? "免费建造已开启" : "免费建造已关闭");
+                });
+                addToggleRow(body, "无限瞬建（瞬间完工 + 25× 建造速度）", "instantBuild", function(){
+                    applyRulesLive();
+                    toast(cfg.instantBuild ? "无限瞬建已开启" : "无限瞬建已关闭");
+                });
+                addToggleRow(body, "无视指挥点数 / 单位上限", "unlimitedCap", function(){
+                    applyRulesLive();
+                    toast(cfg.unlimitedCap ? "已关闭指挥点数/单位上限限制" : "已恢复正常指挥点数限制");
+                });
+                addToggleRow(body, "解锁星图调试选择（debugSelect）", "sandboxVisible", function(){
+                    applyRulesLive();
+                    toast(cfg.sandboxVisible ? "星图 debugSelect 已开启" : "星图 debugSelect 已关闭");
+                });
+                addToggleRow(body, "启动时自动解锁全科技树", "autoUnlockTech", function(on){
+                    if(on) unlockAllTechTree(false);
+                });
+                addActionButton(body, "立即解锁全部科技树与内容", Icon.tree, "[accent]", function(){
+                    unlockAllTechTree(false);
+                });
+            }else if(currentTab === "campaign"){
+                body.add(makeLabel("[accent]── 战役星图与占领控制 ──", false)).padBottom(6).row();
+                addToggleRow(body, "自动解锁并占领赛普罗全部区块", "autoCaptureSerpulo", function(on){
+                    if(on){
+                        serpuloAllCapturedSynced = false;
+                        captureAllSerpuloSectors(false, false);
                     }
-                }
-                markSectorAsEnemyForBeachheadTest(target);
-            });
-            addActionButton(body, "清除敌占区测试排除并恢复赛普罗全占领", Icon.refresh, "[accent]", function(){
-                enemyTestOverrideIds = {};
-                serpuloAllCapturedSynced = false;
-                captureAllSerpuloSectors(false, true);
-            });
-            addActionButton(body, "解锁埃里克尔全部主线区块", Icon.planet, "[lightgray]", function(){
-                unlockAllErekirPresets();
-            });
-        }else if(currentTab === "airlift"){
-            body.add("[accent]── 全局游戏加速倍率 ──").padBottom(4).row();
-            body.table(Tex.button, function(row){
-                row.margin(6);
+                });
+                addActionButton(body, "立即全占领赛普罗全部区块", Icon.planet, "[#84f491]", function(){
+                    serpuloAllCapturedSynced = false;
+                    captureAllSerpuloSectors(false, true);
+                });
+                addActionButton(body, "立即赢得并占领当前所在区块", Icon.ok, "[#84f491]", function(){
+                    captureCurrentSectorNow();
+                });
+                addActionButton(body, "将星图当前选中区块设为敌占区（测抢滩/防空）", Icon.warning, "[scarlet]", function(){
+                    var target = (Vars.ui != null && Vars.ui.planet != null) ? Vars.ui.planet.selected : null;
+                    if(target == null && Vars.state.isCampaign() && Vars.state.hasSector()){
+                        var near = Vars.state.getSector().near();
+                        if(near != null && near.size > 0){
+                            target = near.first();
+                        }
+                    }
+                    markSectorAsEnemyForBeachheadTest(target);
+                });
+                addActionButton(body, "清除敌占区测试排除并恢复赛普罗全占领", Icon.refresh, "[accent]", function(){
+                    enemyTestOverrideIds = {};
+                    serpuloAllCapturedSynced = false;
+                    captureAllSerpuloSectors(false, true);
+                });
+                addActionButton(body, "解锁埃里克尔全部主线区块", Icon.planet, "[lightgray]", function(){
+                    unlockAllErekirPresets();
+                });
+            }else if(currentTab === "airlift"){
+                body.add(makeLabel("[accent]── 全局游戏加速倍率 ──", false)).padBottom(4).row();
+                var scaleRow = new Table();
+                scaleRow.setBackground(Tex.button);
+                scaleRow.margin(6);
                 var scales = [0.5, 1.0, 2.0, 4.0, 8.0];
+                var scaleBtns = [];
                 for(var i = 0; i < scales.length; i++){
                     (function(sc){
                         var active = Math.abs(cfg.timeScale - sc) < 0.05;
-                        row.button((active ? "[accent]" : "") + sc + "x", Styles.togglet, function(){
+                        var sBtn = scaleRow.button((active ? "[accent]" : "") + sc + "x", Styles.togglet, run(function(){
                             applyTimeScale(sc);
                             toast("全局游戏倍率已切换为 " + sc + "x");
-                            rebuildDevDialogBody();
-                        }).height(42).growX().pad(2).checked(active);
+                            for(var k = 0; k < scaleBtns.length; k++){
+                                var entry = scaleBtns[k];
+                                var isOn = Math.abs(cfg.timeScale - entry.sc) < 0.05;
+                                entry.btn.setText((isOn ? "[accent]" : "") + entry.sc + "x");
+                                entry.btn.setChecked(isOn);
+                            }
+                        })).height(42).growX().pad(2).get();
+                        sBtn.setChecked(active);
+                        scaleBtns.push({sc: sc, btn: sBtn});
                     })(scales[i]);
                 }
-            }).growX().padBottom(8).row();
+                body.add(scaleRow).growX().padBottom(8).row();
 
-            body.add("[accent]── V3.9 跨区块调兵快捷调试 ──").padBottom(4).row();
-            addActionButton(body, "全部在途调兵瞬间抵达（保留真实防空结算）", Icon.upOpen, "[#84f491]", function(){
-                instantArriveAllAirliftMissions();
-            });
-            addActionButton(body, "本区全部兵员发射台：满供料 + 满蓄能 + 清冷却", Icon.power, "[accent]", function(){
-                readyAllTroopLaunchPads();
-            });
+                body.add(makeLabel("[accent]── V3.9 跨区块调兵快捷调试 ──", false)).padBottom(4).row();
+                addActionButton(body, "全部在途调兵瞬间抵达（保留真实防空结算）", Icon.upOpen, "[#84f491]", function(){
+                    instantArriveAllAirliftMissions();
+                });
+                addActionButton(body, "本区全部兵员发射台：满供料 + 满蓄能 + 清冷却", Icon.power, "[accent]", function(){
+                    readyAllTroopLaunchPads();
+                });
 
-            body.add("[accent]── T1–T5 单位与编队刷出（玩家位置） ──").padTop(6).padBottom(4).row();
-            var unitPresets = [
-                {tier: "T1(1点)", unit: UnitTypes.dagger, name: "尖刀"},
-                {tier: "T1空(1点)", unit: UnitTypes.flare, name: "星辉"},
-                {tier: "T2(2点)", unit: UnitTypes.mace, name: "战锤"},
-                {tier: "T2空(2点)", unit: UnitTypes.horizon, name: "天际"},
-                {tier: "T3(4点)", unit: UnitTypes.fortress, name: "堡垒"},
-                {tier: "T3空(4点)", unit: UnitTypes.zenith, name: "苍穹"},
-                {tier: "T4(10点)", unit: UnitTypes.scepter, name: "权杖"},
-                {tier: "T4空(10点)", unit: UnitTypes.antumbra, name: "死神"},
-                {tier: "T5(20点)", unit: UnitTypes.reign, name: "帝君"},
-                {tier: "T5爬(20点)", unit: UnitTypes.toxopid, name: "天蝎"},
-                {tier: "T5空(20点)", unit: UnitTypes.eclipse, name: "日蚀"}
-            ];
-            for(var u = 0; u < unitPresets.length; u++){
-                (function(item){
-                    body.table(Tex.button, function(row){
+                body.add(makeLabel("[accent]── T1–T5 单位与编队刷出（玩家位置） ──", false)).padTop(6).padBottom(4).row();
+                var unitPresets = [
+                    {tier: "T1(1点)", unit: UnitTypes.dagger, name: "尖刀"},
+                    {tier: "T1空(1点)", unit: UnitTypes.flare, name: "星辉"},
+                    {tier: "T2(2点)", unit: UnitTypes.mace, name: "战锤"},
+                    {tier: "T2空(2点)", unit: UnitTypes.horizon, name: "天际"},
+                    {tier: "T3(4点)", unit: UnitTypes.fortress, name: "堡垒"},
+                    {tier: "T3空(4点)", unit: UnitTypes.zenith, name: "苍穹"},
+                    {tier: "T4(10点)", unit: UnitTypes.scepter, name: "权杖"},
+                    {tier: "T4空(10点)", unit: UnitTypes.antumbra, name: "死神"},
+                    {tier: "T5(20点)", unit: UnitTypes.reign, name: "帝君"},
+                    {tier: "T5爬(20点)", unit: UnitTypes.toxopid, name: "天蝎"},
+                    {tier: "T5空(20点)", unit: UnitTypes.eclipse, name: "日蚀"}
+                ];
+                for(var u = 0; u < unitPresets.length; u++){
+                    (function(item){
+                        var row = new Table();
+                        row.setBackground(Tex.button);
                         row.left().margin(5);
-                        if(item.unit != null){
-                            row.image(item.unit.uiIcon).size(26).padRight(6);
+                        if(item.unit != null && item.unit.uiIcon != null){
+                            row.add(new Image(item.unit.uiIcon)).size(26).padRight(6);
                         }
-                        row.add(item.tier + " " + item.name).growX().left();
-                        row.button("刷1台", function(){
+                        row.add(makeLabel(item.tier + " " + item.name, false)).growX().left();
+                        row.button("刷1台", Styles.defaultt, run(function(){
                             spawnUnitsNearPlayer(item.unit, 1, false);
-                        }).size(78, 40).padRight(4);
-                        row.button("4台编队", function(){
+                        })).size(78, 40).padRight(4);
+                        row.button("4台编队", Styles.defaultt, run(function(){
                             spawnUnitsNearPlayer(item.unit, 4, true);
-                        }).size(92, 40);
-                    }).growX().padBottom(4).row();
-                })(unitPresets[u]);
+                        })).size(92, 40);
+                        body.add(row).growX().padBottom(4).row();
+                    })(unitPresets[u]);
+                }
+            }else if(currentTab === "combat"){
+                body.add(makeLabel("[accent]── 核心、电力与战斗辅助 ──", false)).padBottom(6).row();
+                addActionButton(body, "核心全部资源一键满仓", Icon.box, "[accent]", function(){
+                    refillCoreResources(false);
+                });
+                addToggleRow(body, "核心资源持续自动满仓", "autoRefillCore", function(on){
+                    if(on) refillCoreResources(true);
+                });
+                addToggleRow(body, "无限电力模式（全建筑满电 + 电池满蓄）", "infinitePower", function(on){
+                    toast(on ? "无限电力已开启" : "无限电力已关闭");
+                });
+                addToggleRow(body, "己方无敌模式（单位与建筑持续满血）", "godMode", function(on){
+                    toast(on ? "己方无敌已开启" : "己方无敌已关闭");
+                });
+                addActionButton(body, "立即跳至下一波次", Icon.play, "[accent]", function(){
+                    if(Vars.state.isGame()){
+                        Vars.logic.skipWave();
+                        toast("已跳过当前波次");
+                    }
+                });
+                addActionButton(body, "一键清空场上所有敌方单位", Icon.trash, "[scarlet]", function(){
+                    destroyAllEnemyUnits(false);
+                });
+                addActionButton(body, "一键摧毁场上所有敌方核心", Icon.warning, "[scarlet]", function(){
+                    destroyAllEnemyCores(false);
+                });
+                addActionButton(body, "切换波次开关（暂停/恢复刷怪）", Icon.pause, "[lightgray]", function(){
+                    if(Vars.state.isGame() && Vars.state.rules != null){
+                        Vars.state.rules.waves = !Vars.state.rules.waves;
+                        toast(Vars.state.rules.waves ? "波次刷怪已开启" : "波次刷怪已暂停");
+                    }
+                });
             }
-        }else if(currentTab === "combat"){
-            body.add("[accent]── 核心、电力与战斗辅助 ──").padBottom(6).row();
-            addActionButton(body, "核心全部资源一键满仓", Icon.box, "[accent]", function(){
-                refillCoreResources(false);
-            });
-            addToggleRow(body, "核心资源持续自动满仓", "autoRefillCore", function(on){
-                if(on) refillCoreResources(true);
-            });
-            addToggleRow(body, "无限电力模式（全建筑满电 + 电池满蓄）", "infinitePower", function(on){
-                toast(on ? "无限电力已开启" : "无限电力已关闭");
-            });
-            addToggleRow(body, "己方无敌模式（单位与建筑持续满血）", "godMode", function(on){
-                toast(on ? "己方无敌已开启" : "己方无敌已关闭");
-            });
-            addActionButton(body, "立即跳至下一波次", Icon.play, "[accent]", function(){
-                if(Vars.state.isGame()){
-                    Vars.logic.skipWave();
-                    toast("已跳过当前波次");
-                }
-            });
-            addActionButton(body, "一键清空场上所有敌方单位", Icon.trash, "[scarlet]", function(){
-                destroyAllEnemyUnits(false);
-            });
-            addActionButton(body, "一键摧毁场上所有敌方核心", Icon.warning, "[scarlet]", function(){
-                destroyAllEnemyCores(false);
-            });
-            addActionButton(body, "切换波次开关（暂停/恢复刷怪）", Icon.pause, "[lightgray]", function(){
-                if(Vars.state.isGame() && Vars.state.rules != null){
-                    Vars.state.rules.waves = !Vars.state.rules.waves;
-                    toast(Vars.state.rules.waves ? "波次刷怪已开启" : "波次刷怪已暂停");
-                }
-            });
+        }catch(e){
+            safeLogErr("rebuildDevDialogBody", e);
+            toast("[scarlet]DEV 面板内容构建失败: " + e);
         }
     }
 
     function openDevDialog(){
-        if(devDialog == null){
-            var screenW = Core.graphics.getWidth() / Scl.scl(1.0);
-            var panelW = Math.min(480, Math.max(280, screenW - 28));
+        try{
+            if(devDialog == null){
+                var scl = Scl.scl(1.0);
+                if(!scl || scl <= 0) scl = 1.0;
+                var screenW = Core.graphics.getWidth() / scl;
+                var panelW = Math.round(Math.min(480, Math.max(280, screenW - 28)));
 
-            devDialog = new BaseDialog("[accent][DEV ONLY] 开发者测试面板[]");
-            devDialog.addCloseButton();
+                var dlg = new BaseDialog("[accent][DEV ONLY] 开发者测试面板[]", Styles.defaultDialog);
+                dlg.addCloseButton();
 
-            // 顶部页签栏
-            devDialog.cont.table(function(tabs){
-                tabs.defaults().height(44).growX().pad(2);
+                // 顶部页签栏（避免使用 table(fn) 与 cell.update(fn) 引发 Rhino 重载歧义崩溃）
+                var tabBar = new Table();
+                tabBar.defaults().height(44).growX().pad(2);
                 var defs = [
                     {id: "build", label: "建造/科技"},
                     {id: "campaign", label: "战役/星图"},
@@ -914,23 +995,32 @@
                 ];
                 for(var i = 0; i < defs.length; i++){
                     (function(d){
-                        tabs.button(d.label, Styles.togglet, function(){
+                        var tabBtn = tabBar.button(d.label, Styles.togglet, run(function(){
                             currentTab = d.id;
                             rebuildDevDialogBody();
-                        }).update(function(b){
-                            b.setChecked(currentTab === d.id);
-                        });
+                        })).get();
+                        tabBtn.setChecked(currentTab === d.id);
+                        tabBtn.update(runSilent(function(){
+                            tabBtn.setChecked(currentTab === d.id);
+                        }));
                     })(defs[i]);
                 }
-            }).width(panelW).padBottom(6).row();
+                dlg.cont.add(tabBar).width(panelW).padBottom(6).row();
 
-            dialogBodyRef = new Table();
-            var pane = new ScrollPane(dialogBodyRef, Styles.defaultPane);
-            pane.setFadeScrollBars(false);
-            devDialog.cont.add(pane).width(panelW).growY();
+                var bodyTable = new Table();
+                var pane = new ScrollPane(bodyTable, Styles.defaultPane);
+                pane.setFadeScrollBars(false);
+                dlg.cont.add(pane).width(panelW).growY();
+
+                dialogBodyRef = bodyTable;
+                devDialog = dlg;
+            }
+            rebuildDevDialogBody();
+            devDialog.show();
+        }catch(e){
+            safeLogErr("openDevDialog", e);
+            toast("[scarlet]DEV 面板打开失败: " + e);
         }
-        rebuildDevDialogBody();
-        devDialog.show();
     }
 
     function buildFloatingDevButton(){
@@ -941,21 +1031,21 @@
         devOverlay.touchable = Touchable.childrenOnly;
 
         var lastTopPad = 12;
-        var btnCell = devOverlay.button("[accent]DEV[]", Styles.defaultt, function(){
+        var btnCell = devOverlay.button("[accent]DEV[]", Styles.defaultt, run(function(){
             openDevDialog();
-        }).size(92, 46).padRight(10).padTop(lastTopPad);
+        })).size(92, 46).padRight(10).padTop(lastTopPad);
         var btn = btnCell.get();
 
         var lastBtnTag = "";
-        btn.update(function(){
+        btn.update(runSilent(function(){
             var tag = Math.abs(cfg.timeScale - 1.0) > 0.05 ? ("DEV " + cfg.timeScale + "x") : "DEV";
             if(tag !== lastBtnTag){
                 lastBtnTag = tag;
                 btn.setText("[accent]" + tag + "[]");
             }
-        });
+        }));
 
-        devOverlay.update(function(){
+        devOverlay.update(runSilent(function(){
             var topDialog = Core.scene.getDialog();
             var planetOnTop = (Vars.ui.planet != null && topDialog == Vars.ui.planet);
             var allowedDialog = (topDialog == null || planetOnTop);
@@ -975,22 +1065,22 @@
                     devOverlay.toFront();
                 }
             }
-        });
+        }));
 
         Core.scene.add(devOverlay);
     }
 
     // ==================== 7. 事件生命周期绑定 ====================
-    Events.on(EventType.ClientLoadEvent, function(){
+    Events.on(EventType.ClientLoadEvent, cons(function(){
         try{
             buildFloatingDevButton();
 
             // 在主界面同步添加直达按钮，确保启用模组重启后一眼可见
             try{
                 if(Vars.ui != null && Vars.ui.menufrag != null){
-                    Vars.ui.menufrag.addButton("[accent]DEV 面板[]", Icon.terminal, function(){
+                    Vars.ui.menufrag.addButton("[accent]DEV 面板[]", Icon.terminal, run(function(){
                         openDevDialog();
-                    });
+                    }));
                 }
             }catch(menuErr){
                 safeLogErr("menufrag.addButton", menuErr);
@@ -1006,12 +1096,12 @@
 
             // 绑定星图显示/隐藏监听：仅在尚未同步时补齐占领；首次进入虚拟占领区块时移除空占位避免 @save.corrupted
             if(Vars.ui != null && Vars.ui.planet != null){
-                Vars.ui.planet.shown(function(){
+                Vars.ui.planet.shown(runSilent(function(){
                     if(cfg.autoCaptureSerpulo && !serpuloAllCapturedSynced){
                         captureAllSerpuloSectors(true, false);
                     }
-                });
-                Vars.ui.planet.hidden(function(){
+                }));
+                Vars.ui.planet.hidden(runSilent(function(){
                     try{
                         var sel = Vars.ui.planet.selected;
                         var isEntering = (Vars.ui.loadfrag != null && Vars.ui.loadfrag.shown());
@@ -1025,11 +1115,11 @@
                     }catch(err){
                         safeLogErr("planet.hidden", err);
                     }
-                });
+                }));
             }
 
             // 延迟一帧自动执行科技全解锁与赛普罗全区占领
-            Core.app.post(function(){
+            Core.app.post(runSilent(function(){
                 if(cfg.autoUnlockTech){
                     unlockAllTechTree(true);
                 }
@@ -1037,20 +1127,20 @@
                     captureAllSerpuloSectors(true, false);
                 }
                 toast("开发者测试模组已就绪（点击主界面「DEV 面板」或右上角「DEV」开启功能）");
-            });
+            }));
         }catch(e){
             safeLogErr("ClientLoadEvent", e);
         }
-    });
+    }));
 
-    Events.on(EventType.WorldLoadEvent, function(){
+    Events.on(EventType.WorldLoadEvent, cons(function(){
         origRulesSaved = false;
         snapshotOriginalRules();
         applyRulesLive();
         finalizeCleanCaptureOnWorldLoad();
-    });
+    }));
 
-    Events.run(EventType.Trigger.update, function(){
+    Events.run(EventType.Trigger.update, runSilent(function(){
         if(!Vars.state.isGame() || Vars.state.isPaused()) return;
         applyRulesLive();
         if(cfg.infinitePower){
@@ -1066,5 +1156,5 @@
                 refillCoreResources(true);
             }
         }
-    });
+    }));
 })();
