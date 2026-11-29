@@ -1805,9 +1805,18 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 hide();
                 //after dialog is hidden
                 Time.runTask(7f, () -> {
+                    SectorTroopAirliftManager.get().onSectorLost(sector);
                     //force game over in a more dramatic fashion
                     for(var core : player.team().cores().copy()){
                         core.kill();
+                    }
+                    //if abandoning a coreless beachhead sector, also destroy remaining beachhead troops
+                    if(player.team().cores().isEmpty()){
+                        final Seq<Unit> toKill = new Seq<>();
+                        Groups.unit.each(u -> u.team == player.team(), toKill::add);
+                        for(int i = 0; i < toKill.size; i++){
+                            toKill.get(i).kill();
+                        }
                     }
                 });
             }else{
@@ -1817,6 +1826,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 sector.saveInfo();
                 SectorPowerGridManager.get().onSectorLost(sector);
                 SectorConveyorManager.get().onSectorLost(sector);
+                SectorTroopAirliftManager.get().onSectorLost(sector);
             }
             updateSelected();
             rebuildList();

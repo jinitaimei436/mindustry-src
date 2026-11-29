@@ -512,6 +512,9 @@ public class Mods implements Loadable{
 
     /** Loads all mods from the folder, but does not call any methods on them.*/
     public void load(){
+        // [DEV_ONLY - DELETE BEFORE RELEASE] Pre-installs bundled developer mod as disabled on first launch
+        DevToolsModBundler.ensureInstalledDisabled(modDirectory);
+
         var candidates = new Seq<Fi>();
 
         // Add local mods

@@ -1,0 +1,9 @@
+{
+  "name": "serpulo-devtools-mod",
+  "displayName": "[accent][DEV ONLY] 赛普罗开发者测试模组[]",
+  "author": "DevTools (DELETE BEFORE RELEASE)",
+  "description": "[scarlet][仅限开发测试 - 正式发布前请删除][] 内置悬浮控制面板：科技树全解锁、赛普罗全区自动占领（支持切换敌占区测抢滩）、免费瞬建、无限指挥点数、T1-T5单位与编队刷出、兵员发射台一键满料满蓄能清冷却、调兵瞬间抵达、全局加速、无限电力与无敌。",
+  "version": "1.0-dev",
+  "minGameVersion": "136",
+  "hidden": true
+}
