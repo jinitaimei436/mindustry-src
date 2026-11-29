@@ -11,6 +11,31 @@
  */
 
 (function(){
+    // 显式绑定全部 Arc / Mindustry 类，避免依赖 global.js 导致 Rhino 报 ReferenceError
+    var Core = Packages.arc.Core;
+    var Events = Packages.arc.Events;
+    var Log = Packages.arc.util.Log;
+    var Time = Packages.arc.util.Time;
+    var Mathf = Packages.arc.math.Mathf;
+    var Seq = Packages.arc.struct.Seq;
+    var Table = Packages.arc.scene.ui.layout.Table;
+    var ScrollPane = Packages.arc.scene.ui.ScrollPane;
+    var Touchable = Packages.arc.scene.event.Touchable;
+    var Scl = Packages.arc.scene.ui.layout.Scl;
+    var Vars = Packages.mindustry.Vars;
+    var EventType = Packages.mindustry.game.EventType;
+    var Groups = Packages.mindustry.gen.Groups;
+    var Tex = Packages.mindustry.gen.Tex;
+    var Icon = Packages.mindustry.gen.Icon;
+    var Styles = Packages.mindustry.ui.Styles;
+    var BaseDialog = Packages.mindustry.ui.dialogs.BaseDialog;
+    var Planets = Packages.mindustry.content.Planets;
+    var Blocks = Packages.mindustry.content.Blocks;
+    var Items = Packages.mindustry.content.Items;
+    var UnitTypes = Packages.mindustry.content.UnitTypes;
+    var Fx = Packages.mindustry.content.Fx;
+    var TechTree = Packages.mindustry.content.TechTree;
+
     var TAG = "[DevTools]";
     var PREF_PREFIX = "devmod-v39-";
 
@@ -44,6 +69,7 @@
     // 记录开发者主动设为“敌占区（测抢滩）”的区块 ID，避免被自动占领覆盖
     var enemyTestOverrideIds = {};
     var pendingCleanCaptureSectorId = -1;
+    var serpuloAllCapturedSynced = false;
 
     var devDialog = null;
     var devOverlay = null;
@@ -79,7 +105,7 @@
         try{
             var unlockedCount = 0;
             // 解锁全部 TechTree 节点
-            var nodes = Packages.mindustry.content.TechTree.all;
+            var nodes = TechTree.all;
             for(var i = 0; i < nodes.size; i++){
                 var node = nodes.get(i);
                 if(node != null && node.content != null && !node.content.unlocked()){
@@ -156,11 +182,12 @@
         }
     }
 
-    function captureAllSerpuloSectors(silent){
+    function captureAllSerpuloSectors(silent, forceAll){
         try{
             var planet = Planets.serpulo;
             if(planet == null || planet.sectors == null) return;
             var capturedNow = 0;
+            var changedCount = 0;
             var total = planet.sectors.size;
 
             for(var i = 0; i < total; i++){
@@ -168,35 +195,63 @@
                 if(sec == null) continue;
                 if(enemyTestOverrideIds[sec.id]) continue;
 
-                if(sec.preset != null){
+                var dirty = !!forceAll;
+
+                if(sec.preset != null && !sec.preset.unlocked()){
                     sec.preset.unlock();
                 }
 
                 var hasRealFile = (sec.save != null && sec.save.file != null && sec.save.file.exists());
                 if(!hasRealFile){
-                    var slot = createVirtualSaveSlot(sec);
-                    if(slot != null){
-                        sec.save = slot;
+                    if(sec.save == null){
+                        var slot = createVirtualSaveSlot(sec);
+                        if(slot != null){
+                            sec.save = slot;
+                            virtualCapturedIds[sec.id] = true;
+                        }
+                    }else{
                         virtualCapturedIds[sec.id] = true;
                     }
                     if(sec.info.bestCoreType == null || sec.info.bestCoreType == Blocks.air){
                         sec.info.bestCoreType = Blocks.coreNucleus;
+                        dirty = true;
                     }
                     if(sec.info.storageCapacity < 13000){
                         sec.info.storageCapacity = 13000;
+                        dirty = true;
                     }
                 }
 
-                sec.info.shown = true;
-                sec.info.hasCore = true;
-                sec.info.wasCaptured = true;
-                sec.info.waves = false;
-                sec.info.attack = false;
-                sec.saveInfo();
+                if(!sec.info.shown){
+                    sec.info.shown = true;
+                    dirty = true;
+                }
+                if(!sec.info.hasCore){
+                    sec.info.hasCore = true;
+                    dirty = true;
+                }
+                if(!sec.info.wasCaptured){
+                    sec.info.wasCaptured = true;
+                    dirty = true;
+                }
+                if(sec.info.waves){
+                    sec.info.waves = false;
+                    dirty = true;
+                }
+                if(sec.info.attack){
+                    sec.info.attack = false;
+                    dirty = true;
+                }
+                if(dirty){
+                    sec.saveInfo();
+                    changedCount++;
+                }
                 capturedNow++;
             }
 
-            if(Vars.ui != null && Vars.ui.planet != null && Vars.ui.planet.isShown()){
+            serpuloAllCapturedSynced = true;
+
+            if(changedCount > 0 && Vars.ui != null && Vars.ui.planet != null && Vars.ui.planet.isShown()){
                 try{ Vars.ui.planet.selectSector(Vars.ui.planet.selected); }catch(ignore){}
             }
 
@@ -295,7 +350,7 @@
                 sec.info.hasCore = true;
                 sec.info.wasCaptured = true;
                 sec.saveInfo();
-                Events.fire(new Packages.mindustry.game.EventType.SectorCaptureEvent(sec, false));
+                Events.fire(new EventType.SectorCaptureEvent(sec, false));
                 Vars.control.saves.saveSector(sec);
                 toast("当前区块「" + sec.name() + "」已立即胜利占领并存盘");
             }else{
@@ -719,10 +774,14 @@
         }else if(currentTab === "campaign"){
             body.add("[accent]── 战役星图与占领控制 ──").padBottom(6).row();
             addToggleRow(body, "自动解锁并占领赛普罗全部区块", "autoCaptureSerpulo", function(on){
-                if(on) captureAllSerpuloSectors(false);
+                if(on){
+                    serpuloAllCapturedSynced = false;
+                    captureAllSerpuloSectors(false, false);
+                }
             });
             addActionButton(body, "立即全占领赛普罗全部区块", Icon.planet, "[#84f491]", function(){
-                captureAllSerpuloSectors(false);
+                serpuloAllCapturedSynced = false;
+                captureAllSerpuloSectors(false, true);
             });
             addActionButton(body, "立即赢得并占领当前所在区块", Icon.ok, "[#84f491]", function(){
                 captureCurrentSectorNow();
@@ -739,7 +798,8 @@
             });
             addActionButton(body, "清除敌占区测试排除并恢复赛普罗全占领", Icon.refresh, "[accent]", function(){
                 enemyTestOverrideIds = {};
-                captureAllSerpuloSectors(false);
+                serpuloAllCapturedSynced = false;
+                captureAllSerpuloSectors(false, true);
             });
             addActionButton(body, "解锁埃里克尔全部主线区块", Icon.planet, "[lightgray]", function(){
                 unlockAllErekirPresets();
@@ -837,8 +897,7 @@
 
     function openDevDialog(){
         if(devDialog == null){
-            var sclClass = Packages.arc.scene.ui.layout.Scl;
-            var screenW = Core.graphics.getWidth() / sclClass.scl(1.0);
+            var screenW = Core.graphics.getWidth() / Scl.scl(1.0);
             var panelW = Math.min(480, Math.max(280, screenW - 28));
 
             devDialog = new BaseDialog("[accent][DEV ONLY] 开发者测试面板[]");
@@ -879,15 +938,13 @@
         devOverlay = new Table();
         devOverlay.setFillParent(true);
         devOverlay.top().right();
-        devOverlay.touchable = Packages.arc.scene.event.Touchable.childrenOnly;
+        devOverlay.touchable = Touchable.childrenOnly;
 
-        var holder = new Table();
-        holder.background(Styles.black6);
-        holder.margin(3);
-
-        var btn = holder.button("DEV", Styles.cleart, function(){
+        var lastTopPad = 12;
+        var btnCell = devOverlay.button("[accent]DEV[]", Styles.defaultt, function(){
             openDevDialog();
-        }).size(78, 42).get();
+        }).size(92, 46).padRight(10).padTop(lastTopPad);
+        var btn = btnCell.get();
 
         var lastBtnTag = "";
         btn.update(function(){
@@ -898,32 +955,46 @@
             }
         });
 
-        var lastTopPad = 10;
-        var holderCell = devOverlay.add(holder).padRight(8).padTop(lastTopPad);
-
         devOverlay.update(function(){
-            var inGameNoPlanet = Vars.state.isGame() && (Vars.ui.planet == null || !Vars.ui.planet.isShown());
-            var targetTop = inGameNoPlanet ? 156 : 10;
+            var topDialog = Core.scene.getDialog();
+            var planetOnTop = (Vars.ui.planet != null && topDialog == Vars.ui.planet);
+            var allowedDialog = (topDialog == null || planetOnTop);
+            var inGameNoPlanet = Vars.state.isGame() && !planetOnTop;
+            var targetTop = inGameNoPlanet ? 164 : (planetOnTop ? 76 : 12);
             if(lastTopPad !== targetTop){
                 lastTopPad = targetTop;
-                holderCell.padTop(targetTop);
+                btnCell.padTop(targetTop);
                 devOverlay.invalidateHierarchy();
             }
             var loadingShown = (Vars.ui.loadfrag != null && Vars.ui.loadfrag.shown());
-            var shouldShow = (devDialog == null || !devDialog.isShown()) && !loadingShown;
+            var shouldShow = allowedDialog && (devDialog == null || !devDialog.isShown()) && !loadingShown;
             devOverlay.visible = shouldShow;
-            if(shouldShow && (!Core.scene.hasDialog() || (Vars.ui.planet != null && Vars.ui.planet.isShown()))){
-                devOverlay.toFront();
+            if(shouldShow){
+                var children = Core.scene.root.getChildren();
+                if(children.size > 0 && children.peek() != devOverlay){
+                    devOverlay.toFront();
+                }
             }
         });
 
-        Core.scene.root.addChild(devOverlay);
+        Core.scene.add(devOverlay);
     }
 
     // ==================== 7. 事件生命周期绑定 ====================
-    Events.on(ClientLoadEvent, function(){
+    Events.on(EventType.ClientLoadEvent, function(){
         try{
             buildFloatingDevButton();
+
+            // 在主界面同步添加直达按钮，确保启用模组重启后一眼可见
+            try{
+                if(Vars.ui != null && Vars.ui.menufrag != null){
+                    Vars.ui.menufrag.addButton("[accent]DEV 面板[]", Icon.terminal, function(){
+                        openDevDialog();
+                    });
+                }
+            }catch(menuErr){
+                safeLogErr("menufrag.addButton", menuErr);
+            }
 
             try{
                 Packages.mindustry.ui.dialogs.PlanetDialog.debugSelect = cfg.sandboxVisible;
@@ -933,11 +1004,11 @@
                 applyTimeScale(cfg.timeScale);
             }
 
-            // 绑定星图隐藏监听：首次进入虚拟占领区块时提前移除空占位 SaveSlot，避免 @save.corrupted
+            // 绑定星图显示/隐藏监听：仅在尚未同步时补齐占领；首次进入虚拟占领区块时移除空占位避免 @save.corrupted
             if(Vars.ui != null && Vars.ui.planet != null){
                 Vars.ui.planet.shown(function(){
-                    if(cfg.autoCaptureSerpulo){
-                        captureAllSerpuloSectors(true);
+                    if(cfg.autoCaptureSerpulo && !serpuloAllCapturedSynced){
+                        captureAllSerpuloSectors(true, false);
                     }
                 });
                 Vars.ui.planet.hidden(function(){
@@ -963,23 +1034,23 @@
                     unlockAllTechTree(true);
                 }
                 if(cfg.autoCaptureSerpulo){
-                    captureAllSerpuloSectors(true);
+                    captureAllSerpuloSectors(true, false);
                 }
-                toast("开发者测试模组已就绪（点击右上角 DEV 打开面板）");
+                toast("开发者测试模组已就绪（点击主界面「DEV 面板」或右上角「DEV」开启功能）");
             });
         }catch(e){
             safeLogErr("ClientLoadEvent", e);
         }
     });
 
-    Events.on(WorldLoadEvent, function(){
+    Events.on(EventType.WorldLoadEvent, function(){
         origRulesSaved = false;
         snapshotOriginalRules();
         applyRulesLive();
         finalizeCleanCaptureOnWorldLoad();
     });
 
-    Events.run(Trigger.update, function(){
+    Events.run(EventType.Trigger.update, function(){
         if(!Vars.state.isGame() || Vars.state.isPaused()) return;
         applyRulesLive();
         if(cfg.infinitePower){

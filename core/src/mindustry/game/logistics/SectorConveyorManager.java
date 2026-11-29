@@ -178,24 +178,49 @@ public class SectorConveyorManager{
         boolean changed = false;
         Team defaultTeam = state.rules.defaultTeam;
 
-        for(Tile tile : world.tiles){
-            if(tile != null && tile.build instanceof SectorConveyorPortBuild build
-                && build.tile == tile && build.team == defaultTeam && build.isValid()
-                && build.block instanceof SectorConveyorPort blk){
-                if(build.portNumber <= 0){
-                    int assigned = topo.allocatePortNumber(sec.id, blk.isSender);
-                    if(assigned > 0){
-                        build.portNumber = assigned;
-                        changed = true;
+        Seq<Building> teamBuilds = defaultTeam != null ? defaultTeam.data().buildings : null;
+        if(teamBuilds != null && !teamBuilds.isEmpty()){
+            for(int i = 0; i < teamBuilds.size; i++){
+                Building b = teamBuilds.get(i);
+                if(b instanceof SectorConveyorPortBuild build && build.isValid() && build.block instanceof SectorConveyorPort blk){
+                    if(build.portNumber <= 0){
+                        int assigned = topo.allocatePortNumber(sec.id, blk.isSender);
+                        if(assigned > 0){
+                            build.portNumber = assigned;
+                            changed = true;
+                        }
+                    }
+                    if(build.portNumber > 0){
+                        boolean existed = topo.getPort(sec.id, blk.isSender, build.portNumber) != null;
+                        SectorPortRecord rec = topo.registerPort(sec.id, build.portNumber, blk.isSender, blk.portTier);
+                        if(rec != null){
+                            liveKeys.add(SectorConveyorMath.packPortKey(sec.id, blk.isSender, build.portNumber));
+                            build.syncItemModuleFromRecord(rec);
+                            if(!existed) changed = true;
+                        }
                     }
                 }
-                if(build.portNumber > 0){
-                    boolean existed = topo.getPort(sec.id, blk.isSender, build.portNumber) != null;
-                    SectorPortRecord rec = topo.registerPort(sec.id, build.portNumber, blk.isSender, blk.portTier);
-                    if(rec != null){
-                        liveKeys.add(SectorConveyorMath.packPortKey(sec.id, blk.isSender, build.portNumber));
-                        build.syncItemModuleFromRecord(rec);
-                        if(!existed) changed = true;
+            }
+        }else{
+            for(Tile tile : world.tiles){
+                if(tile != null && tile.build instanceof SectorConveyorPortBuild build
+                    && build.tile == tile && build.team == defaultTeam && build.isValid()
+                    && build.block instanceof SectorConveyorPort blk){
+                    if(build.portNumber <= 0){
+                        int assigned = topo.allocatePortNumber(sec.id, blk.isSender);
+                        if(assigned > 0){
+                            build.portNumber = assigned;
+                            changed = true;
+                        }
+                    }
+                    if(build.portNumber > 0){
+                        boolean existed = topo.getPort(sec.id, blk.isSender, build.portNumber) != null;
+                        SectorPortRecord rec = topo.registerPort(sec.id, build.portNumber, blk.isSender, blk.portTier);
+                        if(rec != null){
+                            liveKeys.add(SectorConveyorMath.packPortKey(sec.id, blk.isSender, build.portNumber));
+                            build.syncItemModuleFromRecord(rec);
+                            if(!existed) changed = true;
+                        }
                     }
                 }
             }

@@ -35,7 +35,7 @@ def generate_java():
     with open(os.path.join(SRC_DIR, "mod.json"), "r", encoding="utf-8") as mf:
         meta = json.load(mf)
     mod_name = meta.get("name", "serpulo-devtools-mod")
-    mod_ver = meta.get("version", "v4-dev")
+    mod_ver = meta.get("version", "v4-dev2")
 
     with open(OUT_ZIP, "rb") as zf:
         b64 = base64.b64encode(zf.read()).decode("ascii")

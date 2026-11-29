@@ -101,6 +101,10 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     /** V3.9: Active troop launch pad when selecting target sector & route on the planet map. */
     private @Nullable TroopLaunchPadBuild activeTroopPad = null;
     private final IntSet troopAdjacentIds = new IntSet();
+    /** Tracks whether the 3D planet FBO/Bloom/shader pipeline has been pre-warmed. */
+    private boolean prewarmed = false;
+    /** Tracks whether the collapsed sector list needs rebuilding when expanded. */
+    private boolean sectorListDirty = true;
 
     public PlanetDialog(){
         super("", Styles.fullDialog);
@@ -261,6 +265,53 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 minFilter = magFilter = TextureFilter.linear;
             }}).loaded = t -> planetTextures[fi] = t;
             assets.finishLoadingAsset(names[i]);
+        }
+
+        // Pre-warm planet FBO, bloom buffers, and 3D shaders once after startup so clicking Campaign has no cold-start hitch.
+        Events.on(ClientLoadEvent.class, e -> Core.app.post(this::prewarm));
+    }
+
+    /** Silently pre-allocates planet FBOs and warms 3D planet/grid/bloom shaders offscreen. */
+    private void prewarm(){
+        if(prewarmed || headless || isShown() || planets == null || state.planet == null) return;
+        int w = Core.graphics.getWidth(), h = Core.graphics.getHeight();
+        if(w <= 0 || h <= 0) return;
+        prewarmed = true;
+
+        Planet prevPlanet = state.planet;
+        PlanetInterfaceRenderer prevRenderer = state.renderer;
+        boolean prevDrawUi = state.drawUi;
+        float prevUiAlpha = state.uiAlpha;
+        int prevViewW = state.viewW, prevViewH = state.viewH;
+        boolean bufferBegun = false;
+        try{
+            if(!state.planet.hasGrid() && Planets.serpulo != null && Planets.serpulo.hasGrid()){
+                state.planet = Planets.serpulo;
+            }
+            buffer.resize(w, h);
+            planets.bloom.resize(w, h);
+            state.renderer = null;
+            state.drawUi = true;
+            state.uiAlpha = 1f;
+            state.viewW = w;
+            state.viewH = h;
+            buffer.begin(Color.clear);
+            bufferBegun = true;
+            planets.render(state);
+        }catch(Throwable ignored){
+            // Best-effort GPU warmup; never break startup if GL state is unavailable.
+        }finally{
+            if(bufferBegun){
+                try{
+                    buffer.end();
+                }catch(Throwable ignored){}
+            }
+            state.planet = prevPlanet;
+            state.renderer = prevRenderer;
+            state.drawUi = prevDrawUi;
+            state.uiAlpha = prevUiAlpha;
+            state.viewW = prevViewW;
+            state.viewH = prevViewH;
         }
     }
 
@@ -1072,9 +1123,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                             Draw.color(mainCol, state.uiAlpha);
                             Fill.circle(0f, 0f, isSel ? 5.8f : 4.5f);
                         }
-                        Fonts.outline.getData().setScale(0.48f);
+                        Fonts.outline.getData().setScale(0.24f);
                         Fonts.outline.setColor(Tmp.c1.set(isBeachhead ? Color.scarlet : Color.white).a(state.uiAlpha));
-                        Fonts.outline.draw(usedCp + "/" + capCp, 0f, -9f, Align.center);
+                        Fonts.outline.draw(usedCp + "/" + capCp, 0f, -6.5f, Align.center);
                         Fonts.outline.setColor(Color.white);
                         Fonts.outline.getData().setScale(1f);
                         Draw.reset();
@@ -1135,9 +1186,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                         Draw.color(col, state.uiAlpha);
                         Fill.poly(0f, 10f, 3, 5.5f, 90f);
                     }
-                    Fonts.outline.getData().setScale(0.45f);
+                    Fonts.outline.getData().setScale(0.26f);
                     Fonts.outline.setColor(Tmp.c1.set(col).a(state.uiAlpha));
-                    Fonts.outline.draw(remSecs + "s", 0f, 20f, Align.center);
+                    Fonts.outline.draw(remSecs + "s", 0f, 17f, Align.center);
                     Fonts.outline.setColor(Color.white);
                     Fonts.outline.getData().setScale(1f);
                     Draw.reset();
@@ -1390,10 +1441,6 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 Vars.ui.campaignRules.show(state.planet);
             }).margin(12f).size(208f, 40f).padTop(12f).visible(() -> state.planet.allowCampaignRules && mode != planetLaunch && !net.isConnectedClient()).row();
             t.button("电力视野", Icon.powerSmall, Styles.flatTogglet, () -> {
-                if(!powerViewMode && !isPowerViewUnlocked()){
-                    ui.showInfoFade("需先解锁「巨浪区块电力枢纽」");
-                    return;
-                }
                 powerViewMode = !powerViewMode;
                 powerLinkSource = null;
                 selected = null;
@@ -1407,10 +1454,6 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 updateSelected();
             }).margin(12f).size(208f, 40f).padTop(6f).checked(b -> powerViewMode).visible(() -> mode == look).row();
             t.button("资源视野", Icon.boxSmall, Styles.flatTogglet, () -> {
-                if(!resourceViewMode && !isResourceViewUnlocked()){
-                    ui.showInfoFade("需先解锁「区块间传送带」");
-                    return;
-                }
                 resourceViewMode = !resourceViewMode;
                 selected = null;
                 if(resourceViewMode){
@@ -1425,10 +1468,6 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             }).margin(12f).size(208f, 40f).padTop(4f).checked(b -> resourceViewMode).visible(() -> mode == look).row();
             Drawable troopViewIcon = TroopAirliftAssets.drawableOrFallback(TroopAirliftAssets.UI_TROOP_VIEW_ICON, Icon.commandRallySmall);
             t.button("调兵视野", troopViewIcon, Styles.flatTogglet, () -> {
-                if(!troopViewMode && !isTroopViewUnlocked()){
-                    ui.showInfoFade("需先在科技树解锁任一「兵员发射台」");
-                    return;
-                }
                 troopViewMode = !troopViewMode;
                 selected = null;
                 if(troopViewMode){
@@ -1477,6 +1516,8 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     void rebuildExpand(){
         Table c = expandTable;
         c.clear();
+        notifs = null;
+        sectorListDirty = true;
         c.visible(() -> !(graphics.isPortrait() && mobile) && mode != planetLaunch && mode != conveyorSelect && mode != troopLaunchSelect);
         if(state.planet.sectors.contains(Sector::hasBase)){
             int attacked = state.planet.sectors.count(Sector::isAttacked);
@@ -1487,7 +1528,12 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
             c.button(bundle.get("sectorlist") +
             (attacked == 0 ? "" : "\n[red]⚠[lightgray] " + bundle.format("sectorlist.attacked", "[red]" + attacked + "[]")),
-            Icon.downOpen, Styles.squareTogglet, () -> sectorsShown = !sectorsShown)
+            Icon.downOpen, Styles.squareTogglet, () -> {
+                sectorsShown = !sectorsShown;
+                if(sectorsShown && sectorListDirty){
+                    rebuildList();
+                }
+            })
             .height(60f).checked(b -> {
                 Image image = (Image)b.getCells().first().get();
                 image.setDrawable(sectorsShown ? Icon.upOpen : Icon.downOpen);
@@ -1498,13 +1544,21 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 t.background(Styles.black8);
 
                 notifs = t;
-                rebuildList();
+                sectorListDirty = true;
+                if(sectorsShown){
+                    rebuildList();
+                }
             }, false, () -> sectorsShown).padBottom(64f).row();
         }
     }
 
     void rebuildList(){
         if(notifs == null) return;
+        if(!sectorsShown){
+            sectorListDirty = true;
+            return;
+        }
+        sectorListDirty = false;
 
         notifs.clear();
 
@@ -2239,12 +2293,6 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         if(shouldHide) hide();
     }
 
-    private boolean isPowerViewUnlocked(){
-        if(debugSelect) return true;
-        if(Blocks.surgeSectorPowerHub != null && Blocks.surgeSectorPowerHub.unlockedNow()) return true;
-        return SectorPowerGridManager.get().getTopology(state.planet).getHubSectorIds().size() > 0;
-    }
-
     private void buildPowerGridSummary(Table stable, Sector sector){
         SectorPowerGridManager pm = SectorPowerGridManager.get();
         if(!pm.hasHub(sector)) return;
@@ -2456,15 +2504,6 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         dialog.addCloseButton();
         dialog.show();
-    }
-
-    private boolean isResourceViewUnlocked(){
-        if(debugSelect) return true;
-        if(Blocks.basicSectorConveyorSender != null && Blocks.basicSectorConveyorSender.unlockedNow()) return true;
-        if(Blocks.basicSectorConveyorReceiver != null && Blocks.basicSectorConveyorReceiver.unlockedNow()) return true;
-        if(Blocks.advancedSectorConveyorSender != null && Blocks.advancedSectorConveyorSender.unlockedNow()) return true;
-        if(Blocks.advancedSectorConveyorReceiver != null && Blocks.advancedSectorConveyorReceiver.unlockedNow()) return true;
-        return !SectorConveyorManager.get().getTopology(state.planet).getPortSectorIds().isEmpty();
     }
 
     /** Per-item resource breakdown for a single selected sector (rates stored in items/sec, formatted per minute). */
@@ -2919,13 +2958,6 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     }
 
     // ==================== V3.9 CROSS-SECTOR TROOP AIRLIFT UI ====================
-
-    private boolean isTroopViewUnlocked(){
-        if(debugSelect) return true;
-        return (Blocks.lowTroopLaunchPad != null && Blocks.lowTroopLaunchPad.unlockedNow())
-            || (Blocks.highTroopLaunchPad != null && Blocks.highTroopLaunchPad.unlockedNow())
-            || (Blocks.specialTroopLaunchPad != null && Blocks.specialTroopLaunchPad.unlockedNow());
-    }
 
     /** V3.9 Troop Airlift View bottom panel: strictly sector name + garrison CP/units + in-flight summary. */
     private void buildTroopSectorPanel(Table stable, Sector sector){
