@@ -79,7 +79,7 @@
         try{
             var unlockedCount = 0;
             // 解锁全部 TechTree 节点
-            var nodes = TechTree.all;
+            var nodes = Packages.mindustry.content.TechTree.all;
             for(var i = 0; i < nodes.size; i++){
                 var node = nodes.get(i);
                 if(node != null && node.content != null && !node.content.unlocked()){
@@ -197,7 +197,7 @@
             }
 
             if(Vars.ui != null && Vars.ui.planet != null && Vars.ui.planet.isShown()){
-                try{ Vars.ui.planet.updateSelected(); }catch(ignore){}
+                try{ Vars.ui.planet.selectSector(Vars.ui.planet.selected); }catch(ignore){}
             }
 
             if(!silent){
@@ -264,7 +264,7 @@
             }catch(ignore){}
 
             if(Vars.ui != null && Vars.ui.planet != null && Vars.ui.planet.isShown()){
-                try{ Vars.ui.planet.updateSelected(); }catch(ignore){}
+                try{ Vars.ui.planet.selectSector(Vars.ui.planet.selected); }catch(ignore){}
             }
             toast("区块「" + sec.name() + "」已重置为无核敌占区（可用于测试抢滩登陆/防空）");
         }catch(e){
@@ -295,7 +295,7 @@
                 sec.info.hasCore = true;
                 sec.info.wasCaptured = true;
                 sec.saveInfo();
-                Events.fire(new SectorCaptureEvent(sec, false));
+                Events.fire(new Packages.mindustry.game.EventType.SectorCaptureEvent(sec, false));
                 Vars.control.saves.saveSector(sec);
                 toast("当前区块「" + sec.name() + "」已立即胜利占领并存盘");
             }else{
@@ -375,6 +375,10 @@
     }
 
     function applyRulesLive(){
+        try{
+            Packages.mindustry.ui.dialogs.PlanetDialog.debugSelect = cfg.sandboxVisible;
+        }catch(ignore){}
+
         if(!Vars.state.isGame() || Vars.state.rules == null) return;
         if(!origRulesSaved) snapshotOriginalRules();
 
@@ -400,10 +404,6 @@
         }else{
             r.disableUnitCap = origDisableUnitCap;
         }
-
-        try{
-            Packages.mindustry.ui.dialogs.PlanetDialog.debugSelect = cfg.sandboxVisible;
-        }catch(ignore){}
     }
 
     function refillCoreResources(silent){
@@ -553,8 +553,8 @@
                 b.cooldownTicks = 0.0;
                 b.chargeTicks = tier.chargeSeconds * 60.0;
 
-                // 2. 按锁定航线精确补料；若尚未锁线，则按发射台可接收材料预填 2000 份
-                if(b.hasLockedRoute()){
+                // 2. 已锁线且已登舱（或特种固定消耗）时按精确需求补足，否则按发射台可接收材料预填 2000 份
+                if(b.hasLockedRoute() && (b.boardedCp() > 0 || tier.fixedLaunchCost)){
                     var req = b.currentRequiredItems();
                     var it = req.entrySet().iterator();
                     while(it.hasNext()){
@@ -610,7 +610,7 @@
                 steps++;
             }
             if(Vars.ui != null && Vars.ui.planet != null && Vars.ui.planet.isShown()){
-                try{ Vars.ui.planet.updateSelected(); }catch(ignore){}
+                try{ Vars.ui.planet.selectSector(Vars.ui.planet.selected); }catch(ignore){}
             }
             toast("已令 " + initialCount + " 批在途调兵任务瞬间抵达（快进 " + steps + " 秒）");
         }catch(e){
@@ -837,6 +837,10 @@
 
     function openDevDialog(){
         if(devDialog == null){
+            var sclClass = Packages.arc.scene.ui.layout.Scl;
+            var screenW = Core.graphics.getWidth() / sclClass.scl(1.0);
+            var panelW = Math.min(480, Math.max(280, screenW - 28));
+
             devDialog = new BaseDialog("[accent][DEV ONLY] 开发者测试面板[]");
             devDialog.addCloseButton();
 
@@ -859,12 +863,12 @@
                         });
                     })(defs[i]);
                 }
-            }).width(480).maxWidth(Core.graphics.getWidth() / Scl.scl(1.0) - 24).padBottom(6).row();
+            }).width(panelW).padBottom(6).row();
 
             dialogBodyRef = new Table();
             var pane = new ScrollPane(dialogBodyRef, Styles.defaultPane);
             pane.setFadeScrollBars(false);
-            devDialog.cont.add(pane).width(480).maxWidth(Core.graphics.getWidth() / Scl.scl(1.0) - 24).growY();
+            devDialog.cont.add(pane).width(panelW).growY();
         }
         rebuildDevDialogBody();
         devDialog.show();
@@ -875,7 +879,7 @@
         devOverlay = new Table();
         devOverlay.setFillParent(true);
         devOverlay.top().right();
-        devOverlay.touchable = Touchable.childrenOnly;
+        devOverlay.touchable = Packages.arc.scene.event.Touchable.childrenOnly;
 
         var holder = new Table();
         holder.background(Styles.black6);
@@ -885,9 +889,13 @@
             openDevDialog();
         }).size(78, 42).get();
 
+        var lastBtnTag = "";
         btn.update(function(){
             var tag = Math.abs(cfg.timeScale - 1.0) > 0.05 ? ("DEV " + cfg.timeScale + "x") : "DEV";
-            btn.setText("[accent]" + tag + "[]");
+            if(tag !== lastBtnTag){
+                lastBtnTag = tag;
+                btn.setText("[accent]" + tag + "[]");
+            }
         });
 
         var lastTopPad = 10;
@@ -901,8 +909,8 @@
                 holderCell.padTop(targetTop);
                 devOverlay.invalidateHierarchy();
             }
-            var shouldShow = (devDialog == null || !devDialog.isShown())
-                && (Vars.ui.loadfrag == null || !Vars.ui.loadfrag.isShown());
+            var loadingShown = (Vars.ui.loadfrag != null && Vars.ui.loadfrag.shown());
+            var shouldShow = (devDialog == null || !devDialog.isShown()) && !loadingShown;
             devOverlay.visible = shouldShow;
             if(shouldShow && (!Core.scene.hasDialog() || (Vars.ui.planet != null && Vars.ui.planet.isShown()))){
                 devOverlay.toFront();
@@ -916,6 +924,10 @@
     Events.on(ClientLoadEvent, function(){
         try{
             buildFloatingDevButton();
+
+            try{
+                Packages.mindustry.ui.dialogs.PlanetDialog.debugSelect = cfg.sandboxVisible;
+            }catch(ignore){}
 
             if(Math.abs(cfg.timeScale - 1.0) > 0.05){
                 applyTimeScale(cfg.timeScale);
@@ -931,7 +943,7 @@
                 Vars.ui.planet.hidden(function(){
                     try{
                         var sel = Vars.ui.planet.selected;
-                        var isEntering = (Vars.ui.loadfrag != null && Vars.ui.loadfrag.isShown());
+                        var isEntering = (Vars.ui.loadfrag != null && Vars.ui.loadfrag.shown());
                         if(isEntering && sel != null && sel.planet == Planets.serpulo){
                             var isVirtual = virtualCapturedIds[sel.id] || (sel.save != null && (sel.save.file == null || !sel.save.file.exists()));
                             if(isVirtual){

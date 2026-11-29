@@ -19,7 +19,7 @@ public class SectorPowerGridTests{
 
     @Test
     void versionForkTagIsCurrent(){
-        assertEquals("v3.9", Version.forkVersion);
+        assertEquals("v4", Version.forkVersion);
     }
 
     @Test

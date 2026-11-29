@@ -35,7 +35,7 @@ def generate_java():
     with open(os.path.join(SRC_DIR, "mod.json"), "r", encoding="utf-8") as mf:
         meta = json.load(mf)
     mod_name = meta.get("name", "serpulo-devtools-mod")
-    mod_ver = meta.get("version", "1.0-dev")
+    mod_ver = meta.get("version", "v4-dev")
 
     with open(OUT_ZIP, "rb") as zf:
         b64 = base64.b64encode(zf.read()).decode("ascii")
@@ -50,6 +50,7 @@ import arc.*;
 import arc.files.*;
 import arc.util.*;
 import arc.util.serialization.*;
+import mindustry.*;
 
 /**
  * [DEV_ONLY - DELETE BEFORE RELEASE]
@@ -83,7 +84,7 @@ final class DevToolsModBundler{{
      * install (or bundled version upgrade) and defaults to disabled ("未启用").
      */
     static void ensureInstalledDisabled(Fi modDirectory){{
-        if(modDirectory == null) return;
+        if(modDirectory == null || Vars.headless) return;
         try{{
             String installedVer = Core.settings.getString(PREF_INSTALLED_VERSION, "");
             if(BUNDLED_VERSION.equals(installedVer)) return;

@@ -25,7 +25,7 @@ public class Version{
     /** Whether the Steam version of the game is requested. This is different from Vars.steam (Steam initialization can fail) */
     public static boolean isSteam = false;
     /** Custom fork release version tag. */
-    public static final String forkVersion = "v3.9";
+    public static final String forkVersion = "v4";
     /** Whether version loading is enabled. */
     public static boolean enabled = true;
 
@@ -82,7 +82,7 @@ public class Version{
     /** get menu version without colors */
     public static String combined(){
         if(build == -1){
-            return "custom build";
+            return "jinitaimei " + forkVersion;
         }
         return (type.equals("official") ? modifier : type) + " build " + build + (revision == 0 ? "" : "." + revision) + (commitHash.equals("unknown") ? "" : " (" + commitHash + ")");
     }
