@@ -22,6 +22,7 @@ import mindustry.ctype.*;
 import mindustry.entities.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
+import mindustry.game.troops.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.io.*;
@@ -150,6 +151,27 @@ public class CoreBlock extends StorageBlock{
             () -> Pal.items,
             () -> e.items.total() / ((float)e.storageCapacity * content.items().count(UnlockableContent::unlockedNow))
         ));
+
+        if(this == Blocks.coreShard || this == Blocks.coreFoundation || this == Blocks.coreNucleus){
+            addBar("command-points", (CoreBuild e) -> new Bar(
+                () -> {
+                    if(SectorTroopAirliftManager.usesCommandPoints(e.team)){
+                        int used = SectorTroopAirliftManager.computeTeamUsedCp(e.team);
+                        int cap = SectorTroopAirliftManager.computeTeamCommandCap(e.team);
+                        return "指挥点数: " + used + "/" + cap;
+                    }
+                    return "单位上限: " + Units.getStringCap(e.team);
+                },
+                () -> Pal.accent,
+                () -> {
+                    if(SectorTroopAirliftManager.usesCommandPoints(e.team)){
+                        int cap = SectorTroopAirliftManager.computeTeamCommandCap(e.team);
+                        return cap <= 0 ? 1f : (float)SectorTroopAirliftManager.computeTeamUsedCp(e.team) / cap;
+                    }
+                    return Units.getCap(e.team) > 0 ? 1f : 0f;
+                }
+            ));
+        }
     }
 
     @Override

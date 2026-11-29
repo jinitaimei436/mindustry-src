@@ -3258,7 +3258,7 @@ public class Blocks{
             size = 3;
             buildCostMultiplier = 2f;
 
-            unitCapModifier = 8;
+            unitCapModifier = 20;
         }};
 
         coreFoundation = new CoreBlock("core-foundation"){{
@@ -3270,7 +3270,7 @@ public class Blocks{
             size = 4;
             thrusterLength = 34/4f;
 
-            unitCapModifier = 16;
+            unitCapModifier = 30;
             researchCostMultiplier = 0.07f;
         }};
 
@@ -3283,7 +3283,7 @@ public class Blocks{
             size = 5;
             thrusterLength = 40/4f;
 
-            unitCapModifier = 24;
+            unitCapModifier = 40;
             researchCostMultiplier = 0.11f;
         }};
 

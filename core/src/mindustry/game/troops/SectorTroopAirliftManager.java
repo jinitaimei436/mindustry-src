@@ -236,12 +236,33 @@ public class SectorTroopAirliftManager{
         return map;
     }
 
-    /** Computes the live Command Point cap of the active foreground sector from actual placed cores. */
-    public int computeLiveSectorCommandCap(){
-        if(state == null || state.rules == null || state.rules.defaultTeam == null){
+    /**
+     * Returns true if the V3.9 Sector Command Points system replaces Mindustry's vanilla per-unit-type cap
+     * for {@code team}. Enemy wave teams, unlimited-cap rules, and Erekir keep vanilla behavior.
+     */
+    public static boolean usesCommandPoints(@Nullable Team team){
+        if(team == null || state == null || state.rules == null) return false;
+        if((team == state.rules.waveTeam && !state.rules.pvp)
+            || (state.isCampaign() && team == state.rules.waveTeam)
+            || state.rules.disableUnitCap
+            || team.ignoreUnitCap){
+            return false;
+        }
+        if(state.getPlanet() == Planets.erekir || state.rules.planet == Planets.erekir){
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Computes live Command Point cap for {@code team}:
+     * base 20 + 20/Shard + 30/Foundation + 40/Nucleus (+ any custom rules.unitCap offset).
+     */
+    public static int computeTeamCommandCap(@Nullable Team team){
+        if(team == null){
             return TroopAirliftMath.BASE_NO_CORE_CP;
         }
-        Seq<CoreBuild> cores = state.rules.defaultTeam.cores();
+        Seq<CoreBuild> cores = team.cores();
         int shards = 0, foundations = 0, nuclei = 0;
         for(int i = 0; i < cores.size; i++){
             CoreBuild core = cores.get(i);
@@ -254,22 +275,57 @@ public class SectorTroopAirliftManager{
                 shards++;
             }
         }
-        return TroopAirliftMath.computeSectorCommandCap(shards, foundations, nuclei);
+        int baseCap = TroopAirliftMath.computeSectorCommandCap(shards, foundations, nuclei);
+        int extraRuleCap = (state != null && state.rules != null) ? state.rules.unitCap : 0;
+        return Math.max(0, baseCap + extraRuleCap);
+    }
+
+    /**
+     * Computes total Command Points currently occupied by {@code team}'s living units.
+     * Uses TeamData.countType(...) so it is O(unit types) and immediately consistent inside UnitComp.add()/remove().
+     */
+    public static int computeTeamUsedCp(@Nullable Team team){
+        if(team == null || content == null) return 0;
+        Teams.TeamData data = team.data();
+        if(data == null) return 0;
+        Seq<UnitType> allTypes = content.units();
+        int total = 0;
+        for(int i = 0; i < allTypes.size; i++){
+            UnitType ut = allTypes.get(i);
+            if(ut == null || !ut.useUnitCap) continue;
+            int cnt = data.countType(ut);
+            if(cnt <= 0) continue;
+            int cp = commandPointsOf(ut);
+            if(cp > 0){
+                total += cnt * cp;
+            }
+        }
+        return total;
+    }
+
+    /** Returns true if {@code team} can create one more unit of {@code type} under the Command Point cap. */
+    public static boolean canCreateWithCommandPoints(@Nullable Team team, @Nullable UnitType type){
+        if(team == null || type == null || type.isBanned()) return false;
+        if(!type.useUnitCap) return true;
+        int cost = commandPointsOf(type);
+        if(cost <= 0) return true;
+        return computeTeamUsedCp(team) + cost <= computeTeamCommandCap(team);
+    }
+
+    /** Computes the live Command Point cap of the active foreground sector from actual placed cores. */
+    public int computeLiveSectorCommandCap(){
+        if(state == null || state.rules == null || state.rules.defaultTeam == null){
+            return TroopAirliftMath.BASE_NO_CORE_CP;
+        }
+        return computeTeamCommandCap(state.rules.defaultTeam);
     }
 
     /** Counts live friendly combat units' total CP in the foreground sector. */
     public int computeLiveSectorUsedCp(){
-        if(state == null || state.rules == null || state.rules.defaultTeam == null || Groups.unit == null){
+        if(state == null || state.rules == null || state.rules.defaultTeam == null){
             return 0;
         }
-        Team team = state.rules.defaultTeam;
-        int total = 0;
-        for(Unit u : Groups.unit){
-            if(u != null && u.isValid() && !u.dead && u.team == team){
-                total += commandPointsOf(u.type);
-            }
-        }
-        return total;
+        return computeTeamUsedCp(state.rules.defaultTeam);
     }
 
     /** Captures live cores, garrison CP, formations, beachhead flag, and deep-water terrain state. */
@@ -327,7 +383,15 @@ public class SectorTroopAirliftManager{
         snap.formationCount = forms.size;
 
         int totalCores = shards + foundations + nuclei;
-        snap.beachheadActive = (totalCores == 0 && (combatUnits > 0 || ps.hasPendingBeachhead(sector.id)));
+        // Only maintain beachheadActive if this sector already entered beachhead state or has a pending beachhead drop.
+        // Losing the last core of a regular captured sector must NOT turn it into a beachhead.
+        if(totalCores > 0){
+            snap.beachheadActive = false;
+        }else if(ps.hasPendingBeachhead(sector.id)){
+            snap.beachheadActive = true;
+        }else if(snap.beachheadActive && combatUnits <= 0){
+            snap.beachheadActive = false;
+        }
 
         if(world != null && world.tiles != null && !world.isGenerating()){
             boolean foundDeep = false;
@@ -401,8 +465,9 @@ public class SectorTroopAirliftManager{
     }
 
     /**
-     * Used by {@link mindustry.core.Logic} to prevent instant gameOver in a coreless beachhead sector
-     * as long as at least one friendly combat unit is alive or a beachhead arrival is pending.
+     * Used by {@link mindustry.core.Logic} to prevent instant gameOver ONLY in an active V3.9 coreless
+     * beachhead sector while at least one friendly combat unit is alive or a beachhead arrival is pending.
+     * Regular captured sectors whose last core is destroyed still trigger GameOver normally.
      */
     public boolean shouldAllowCorelessBeachheadSurvival(){
         if(state == null || !state.isCampaign() || !state.hasSector()) return false;
@@ -410,14 +475,10 @@ public class SectorTroopAirliftManager{
         if(sec == null || sec.planet == null) return false;
         PlanetAirliftState ps = getPlanetState(sec.planet);
         if(ps.hasPendingBeachhead(sec.id)) return true;
-        if(state.rules == null || state.rules.defaultTeam == null || Groups.unit == null) return false;
-        Team team = state.rules.defaultTeam;
-        for(Unit u : Groups.unit){
-            if(u != null && u.isValid() && !u.dead && u.team == team && classifyUnitTier(u.type) >= 1){
-                return true;
-            }
-        }
-        return false;
+        SectorGarrisonSnapshot snap = ps.garrisons.get(Integer.valueOf(sec.id));
+        if(snap == null || !snap.beachheadActive) return false;
+        if(state.rules == null || state.rules.defaultTeam == null) return false;
+        return hasLivingCombatUnits(state.rules.defaultTeam);
     }
 
     /**
@@ -785,8 +846,11 @@ public class SectorTroopAirliftManager{
             }
         }
 
-        // 7. Auto-possess highest-tier friendly unit when landing a coreless beachhead
+        // 7. Activate coreless beachhead state & auto-possess highest-tier friendly unit when landing without a core
         if(team.cores().isEmpty() && spawnedCount > 0){
+            if(batch.launchMode == LaunchMode.BEACHHEAD && sector.planet != null){
+                getPlanetState(sector.planet).getOrCreateGarrison(sector.id).beachheadActive = true;
+            }
             autoPossessHighestTierFriendlyUnit();
         }
 

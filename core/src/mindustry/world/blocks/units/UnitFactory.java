@@ -18,6 +18,7 @@ import mindustry.ctype.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.game.EventType.*;
+import mindustry.game.troops.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.io.*;
@@ -126,14 +127,29 @@ public class UnitFactory extends UnitBlock{
 
         addBar("units", (UnitFactoryBuild e) ->
         new Bar(
-            () -> e.unit() == null ? "[lightgray]" + Iconc.cancel :
-                Core.bundle.format("bar.unitcap",
+            () -> {
+                if(e.unit() == null) return "[lightgray]" + Iconc.cancel;
+                if(SectorTroopAirliftManager.usesCommandPoints(e.team)){
+                    int used = SectorTroopAirliftManager.computeTeamUsedCp(e.team);
+                    int cap = SectorTroopAirliftManager.computeTeamCommandCap(e.team);
+                    int cost = SectorTroopAirliftManager.commandPointsOf(e.unit());
+                    return "指挥点数: " + used + "/" + cap + (cost > 0 ? " (+" + cost + ")" : "");
+                }
+                return Core.bundle.format("bar.unitcap",
                     Fonts.getUnicodeStr(e.unit().name),
                     e.team.data().countType(e.unit()),
-                    e.unit() == null ? Units.getStringCap(e.team) : (e.unit().useUnitCap ? Units.getStringCap(e.team) : "∞")
-                ),
+                    e.unit().useUnitCap ? Units.getStringCap(e.team) : "∞"
+                );
+            },
             () -> Pal.power,
-            () -> e.unit() == null ? 0f : (e.unit().useUnitCap ? (float)e.team.data().countType(e.unit()) / Units.getCap(e.team) : 1f)
+            () -> {
+                if(e.unit() == null) return 0f;
+                if(SectorTroopAirliftManager.usesCommandPoints(e.team)){
+                    int cap = SectorTroopAirliftManager.computeTeamCommandCap(e.team);
+                    return cap <= 0 ? 1f : (float)SectorTroopAirliftManager.computeTeamUsedCp(e.team) / cap;
+                }
+                return e.unit().useUnitCap ? (float)e.team.data().countType(e.unit()) / Units.getCap(e.team) : 1f;
+            }
         ));
     }
 

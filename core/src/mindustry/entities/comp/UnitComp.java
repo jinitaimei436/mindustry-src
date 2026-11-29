@@ -19,6 +19,7 @@ import mindustry.entities.abilities.*;
 import mindustry.entities.units.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
+import mindustry.game.troops.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.logic.*;
@@ -601,10 +602,16 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
     public void add(){
         team.data().updateCount(type, 1);
 
-        //check if over unit cap
-        if(type.useUnitCap && count() > cap() && !spawnedByCore && !dead && !state.rules.editor){
-            Call.unitCapDeath(self());
-            team.data().updateCount(type, -1);
+        //check if over unit cap (V3.9 Command Points on Serpulo; vanilla per-type cap elsewhere)
+        if(type.useUnitCap && !spawnedByCore && !dead && !state.rules.editor){
+            boolean overCap = SectorTroopAirliftManager.usesCommandPoints(team)
+                ? (SectorTroopAirliftManager.commandPointsOf(type) > 0
+                    && SectorTroopAirliftManager.computeTeamUsedCp(team) > SectorTroopAirliftManager.computeTeamCommandCap(team))
+                : (count() > cap());
+            if(overCap){
+                Call.unitCapDeath(self());
+                team.data().updateCount(type, -1);
+            }
         }
 
         Vars.unitPhysics.add(self());

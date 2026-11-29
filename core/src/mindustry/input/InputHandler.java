@@ -27,6 +27,7 @@ import mindustry.entities.units.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
+import mindustry.game.troops.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.input.Placement.*;
@@ -881,6 +882,15 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
 
         }
         //should only get to this code if docking failed or this isn't a docking unit
+        if(player.bestCore() == null && SectorTroopAirliftManager.get().shouldAllowCorelessBeachheadSurvival()){
+            if(!player.dead()){
+                return;
+            }
+            if(player == Vars.player){
+                SectorTroopAirliftManager.get().autoPossessHighestTierFriendlyUnit();
+            }
+            return;
+        }
 
         //problem: this gets called on both ends. it shouldn't be.
         Fx.spawn.at(player);

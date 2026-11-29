@@ -9,6 +9,7 @@ import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
+import mindustry.game.troops.*;
 import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.world.*;
@@ -113,6 +114,9 @@ public class Units{
 
     /** @return whether a new instance of a unit of this team can be created. */
     public static boolean canCreate(Team team, UnitType type){
+        if(SectorTroopAirliftManager.usesCommandPoints(team)){
+            return SectorTroopAirliftManager.canCreateWithCommandPoints(team, type);
+        }
         return !type.useUnitCap || (team.data().countType(type) < getCap(team) && !type.isBanned());
     }
 
@@ -120,6 +124,9 @@ public class Units{
         //wave team has no cap
         if((team == state.rules.waveTeam && !state.rules.pvp) || (state.isCampaign() && team == state.rules.waveTeam) || state.rules.disableUnitCap || team.ignoreUnitCap){
             return Integer.MAX_VALUE;
+        }
+        if(SectorTroopAirliftManager.usesCommandPoints(team)){
+            return SectorTroopAirliftManager.computeTeamCommandCap(team);
         }
         return Math.max(0, state.rules.unitCapVariable ? state.rules.unitCap + team.data().unitCap : state.rules.unitCap);
     }

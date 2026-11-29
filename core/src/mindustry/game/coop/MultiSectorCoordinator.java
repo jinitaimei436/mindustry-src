@@ -18,6 +18,7 @@ import mindustry.game.coop.RemoteSectorBridge.*;
 import mindustry.game.coop.SectorOccupancy.*;
 import mindustry.game.logistics.*;
 import mindustry.game.power.*;
+import mindustry.game.troops.*;
 import mindustry.gen.*;
 import mindustry.io.*;
 import mindustry.io.SaveIO.*;
@@ -984,6 +985,7 @@ public class MultiSectorCoordinator{
         strategyBridge.removeSector(planetName, sectorId);
         SectorPowerGridManager.get().onSectorLost(target);
         SectorConveyorManager.get().onSectorLost(target);
+        SectorTroopAirliftManager.get().onSectorLost(target);
         broadcastOccupancyAndSectorSummaries();
         sendHostControl(con, CTRL_SECTOR_ABANDONED, out -> {
             out.writeUTF(planetName);

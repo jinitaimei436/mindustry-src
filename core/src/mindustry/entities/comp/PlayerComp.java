@@ -17,6 +17,7 @@ import mindustry.content.*;
 import mindustry.entities.units.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
+import mindustry.game.troops.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.input.InputHandler.*;
@@ -237,6 +238,12 @@ abstract class PlayerComp implements UnitController, Entityc, Syncc, Timerc, Dra
             if(deathTimer >= deathDelay){
                 //request spawn - this happens serverside only
                 core.requestSpawn(self());
+                deathTimer = 0;
+            }
+        }else if(self() == Vars.player && SectorTroopAirliftManager.get().shouldAllowCorelessBeachheadSurvival()){
+            deathTimer += Time.delta;
+            if(deathTimer >= deathDelay){
+                SectorTroopAirliftManager.get().autoPossessHighestTierFriendlyUnit();
                 deathTimer = 0;
             }
         }
