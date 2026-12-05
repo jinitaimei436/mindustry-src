@@ -77,7 +77,11 @@
     var serpuloAllCapturedSynced = false;
 
     var devDialog = null;
-    var devOverlay = null;
+    var hudDevOverlay = null;
+    var hudDevBtn = null;
+    var planetDevOverlay = null;
+    var planetDevBtn = null;
+    var lastDevBtnTag = "";
     var currentTab = "build";
     var refillTickCounter = 0;
 
@@ -1023,68 +1027,96 @@
         }
     }
 
-    function buildFloatingDevButton(){
-        if(devOverlay != null) return;
-        devOverlay = new Table();
-        devOverlay.setFillParent(true);
-        devOverlay.top().right();
-        devOverlay.touchable = Touchable.childrenOnly;
+    function createFloatingDevOverlay(topPad){
+        var overlay = new Table();
+        overlay.setFillParent(true);
+        overlay.top().right();
+        overlay.touchable = Touchable.childrenOnly;
 
-        var lastTopPad = 12;
-        var btnCell = devOverlay.button("[accent]DEV[]", Styles.defaultt, run(function(){
+        var btn = overlay.button("[accent]DEV[]", Styles.defaultt, run(function(){
             openDevDialog();
-        })).size(92, 46).padRight(10).padTop(lastTopPad);
-        var btn = btnCell.get();
+        })).size(92, 46).padRight(10).padTop(topPad).get();
 
-        var lastBtnTag = "";
-        btn.update(runSilent(function(){
+        overlay.visible = false;
+        return {overlay: overlay, btn: btn};
+    }
+
+    function buildFloatingDevButton(){
+        if(hudDevOverlay == null){
+            var hudBuilt = createFloatingDevOverlay(164);
+            hudDevOverlay = hudBuilt.overlay;
+            hudDevBtn = hudBuilt.btn;
+            if(Vars.ui != null && Vars.ui.hudGroup != null){
+                Vars.ui.hudGroup.addChild(hudDevOverlay);
+                hudDevOverlay.invalidateHierarchy();
+            }
+        }
+        if(planetDevOverlay == null){
+            var planetBuilt = createFloatingDevOverlay(76);
+            planetDevOverlay = planetBuilt.overlay;
+            planetDevBtn = planetBuilt.btn;
+        }
+    }
+
+    function syncDevOverlays(){
+        try{
+            if(Vars.ui == null) return;
+            if(hudDevOverlay == null || planetDevOverlay == null){
+                buildFloatingDevButton();
+            }
+
             var tag = Math.abs(cfg.timeScale - 1.0) > 0.05 ? ("DEV " + cfg.timeScale + "x") : "DEV";
-            if(tag !== lastBtnTag){
-                lastBtnTag = tag;
-                btn.setText("[accent]" + tag + "[]");
+            if(tag !== lastDevBtnTag){
+                lastDevBtnTag = tag;
+                var label = "[accent]" + tag + "[]";
+                if(hudDevBtn != null) hudDevBtn.setText(label);
+                if(planetDevBtn != null) planetDevBtn.setText(label);
             }
-        }));
 
-        devOverlay.update(runSilent(function(){
-            var topDialog = Core.scene.getDialog();
-            var planetOnTop = (Vars.ui.planet != null && topDialog == Vars.ui.planet);
-            var allowedDialog = (topDialog == null || planetOnTop);
-            var inGameNoPlanet = Vars.state.isGame() && !planetOnTop;
-            var targetTop = inGameNoPlanet ? 164 : (planetOnTop ? 76 : 12);
-            if(lastTopPad !== targetTop){
-                lastTopPad = targetTop;
-                btnCell.padTop(targetTop);
-                devOverlay.invalidateHierarchy();
-            }
             var loadingShown = (Vars.ui.loadfrag != null && Vars.ui.loadfrag.shown());
-            var shouldShow = allowedDialog && (devDialog == null || !devDialog.isShown()) && !loadingShown;
-            devOverlay.visible = shouldShow;
-            if(shouldShow){
-                var children = Core.scene.root.getChildren();
-                if(children.size > 0 && children.peek() != devOverlay){
-                    devOverlay.toFront();
+            var devShown = (devDialog != null && devDialog.isShown());
+            var planetShown = (Vars.ui.planet != null && Vars.ui.planet.isShown());
+            var topDlg = Core.scene.getDialog();
+
+            // 1. 战役星图界面（直接挂载到 PlanetDialog 内部，避免与星图 Dialog 层级或悬停判定冲突）
+            if(planetDevOverlay != null){
+                if(planetShown){
+                    if(planetDevOverlay.parent != Vars.ui.planet){
+                        Vars.ui.planet.addChild(planetDevOverlay);
+                        planetDevOverlay.invalidateHierarchy();
+                    }
+                    var showPlanet = !devShown && !loadingShown && (topDlg == null || topDlg == Vars.ui.planet);
+                    planetDevOverlay.visible = showPlanet;
+                }else{
+                    planetDevOverlay.visible = false;
                 }
             }
-        }));
 
-        Core.scene.add(devOverlay);
+            // 2. 战役区块内 HUD（仅在战役对局内显示，主界面完全隐藏）
+            if(hudDevOverlay != null){
+                if(Vars.ui.hudGroup != null && hudDevOverlay.parent != Vars.ui.hudGroup){
+                    Vars.ui.hudGroup.addChild(hudDevOverlay);
+                    hudDevOverlay.invalidateHierarchy();
+                }
+                var inCampaignSector = (Vars.state.isGame() && Vars.state.isCampaign() && !planetShown);
+                var showHud = inCampaignSector && !devShown && !loadingShown && topDlg == null;
+                hudDevOverlay.visible = showHud;
+                if(showHud && Vars.ui.hudGroup != null){
+                    var hudChildren = Vars.ui.hudGroup.getChildren();
+                    if(hudChildren.size > 0 && hudChildren.peek() != hudDevOverlay){
+                        hudDevOverlay.toFront();
+                    }
+                }
+            }
+        }catch(e){
+            safeLogErr("syncDevOverlays", e);
+        }
     }
 
     // ==================== 7. 事件生命周期绑定 ====================
     Events.on(EventType.ClientLoadEvent, cons(function(){
         try{
             buildFloatingDevButton();
-
-            // 在主界面同步添加直达按钮，确保启用模组重启后一眼可见
-            try{
-                if(Vars.ui != null && Vars.ui.menufrag != null){
-                    Vars.ui.menufrag.addButton("[accent]DEV 面板[]", Icon.terminal, run(function(){
-                        openDevDialog();
-                    }));
-                }
-            }catch(menuErr){
-                safeLogErr("menufrag.addButton", menuErr);
-            }
 
             try{
                 Packages.mindustry.ui.dialogs.PlanetDialog.debugSelect = cfg.sandboxVisible;
@@ -1100,6 +1132,7 @@
                     if(cfg.autoCaptureSerpulo && !serpuloAllCapturedSynced){
                         captureAllSerpuloSectors(true, false);
                     }
+                    Core.app.post(runSilent(syncDevOverlays));
                 }));
                 Vars.ui.planet.hidden(runSilent(function(){
                     try{
@@ -1115,6 +1148,7 @@
                     }catch(err){
                         safeLogErr("planet.hidden", err);
                     }
+                    Core.app.post(runSilent(syncDevOverlays));
                 }));
             }
 
@@ -1126,7 +1160,7 @@
                 if(cfg.autoCaptureSerpulo){
                     captureAllSerpuloSectors(true, false);
                 }
-                toast("开发者测试模组已就绪（点击主界面「DEV 面板」或右上角「DEV」开启功能）");
+                toast("开发者测试模组已就绪（进入战役星图或战役区块后，点击右上角「DEV」悬浮窗开启功能）");
             }));
         }catch(e){
             safeLogErr("ClientLoadEvent", e);
@@ -1138,9 +1172,13 @@
         snapshotOriginalRules();
         applyRulesLive();
         finalizeCleanCaptureOnWorldLoad();
+        syncDevOverlays();
     }));
 
     Events.run(EventType.Trigger.update, runSilent(function(){
+        // 每帧同步悬浮窗显示与挂载状态（即便处于暂停或星图界面，也绝不会因 visible=false 卡死）
+        syncDevOverlays();
+
         if(!Vars.state.isGame() || Vars.state.isPaused()) return;
         applyRulesLive();
         if(cfg.infinitePower){

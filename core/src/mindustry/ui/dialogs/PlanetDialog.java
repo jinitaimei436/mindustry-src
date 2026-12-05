@@ -403,13 +403,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             }).size(200f, 54f).disabled(b -> launchSector == null || conveyorSelectSenderPort <= 0
                 || SectorConveyorManager.get().getLinkForPort(launchSector, true, conveyorSelectSenderPort) == null).pad(2).bottom();
         }else if(mode == troopLaunchSelect){
-            buttons.button("清除锁定航线", Icon.cancelSmall, () -> {
-                if(activeTroopPad != null){
-                    activeTroopPad.clearLockedRoute();
-                    ui.showInfoFade("已清除该发射台的锁定航线");
-                    rebuildButtons();
-                }
-            }).size(200f, 54f).disabled(b -> activeTroopPad == null || !activeTroopPad.hasLockedRoute()).pad(2).bottom();
+            // Route clearing & launch live exclusively inside the TroopLaunchPad console.
         }else{
             buttons.button("@techtree", Icon.tree, () -> ui.research.show()).size(200f, 54f).visible(() -> mode == look).pad(2).bottom();
         }
@@ -3064,9 +3058,10 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             (lMode == LaunchMode.REGULAR && safeRoute != null) ? RouteMode.SAFE : RouteMode.FAST
         };
 
-        BaseDialog dlg = new BaseDialog("跨区块调兵航线确认 · " + origin.name() + " → " + target.name());
+        BaseDialog dlg = new BaseDialog(origin.name() + " → " + target.name());
         dlg.addCloseButton();
 
+        float panelW = Math.min(470f, Math.max(320f, Core.graphics.getWidth() / Scl.scl(1f) - 48f));
         Table contentTable = new Table();
         Runnable[] rebuild = new Runnable[1];
         rebuild[0] = () -> {
@@ -3074,7 +3069,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             contentTable.top().left().defaults().left().growX().padBottom(6f);
 
             // Reserved custom launch preview banner artwork slot
-            TroopAirliftAssets.addOptionalUiArtSlot(contentTable, TroopAirliftAssets.UI_TROOP_PREVIEW_BANNER, 450f, 52f);
+            TroopAirliftAssets.addOptionalUiArtSlot(contentTable, TroopAirliftAssets.UI_TROOP_PREVIEW_BANNER, panelW - 20f, 48f);
 
             int[] activeRoute = (lMode == LaunchMode.REGULAR && chosenRouteMode[0] == RouteMode.SAFE && safeRoute != null)
                 ? safeRoute : fastRoute;
@@ -3083,58 +3078,46 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             float minSpd = TroopAirliftMath.computeMinPayloadSpeed(pad.boardedUnits);
             float travelSec = TroopAirliftMath.computeTotalTravelSeconds(padTier, hops, minSpd, lMode);
             double distMult = TroopAirliftMath.distanceMultiplier(hops);
-            String payloadErr = TroopAirliftMath.validatePayload(padTier, lMode, pad.boardedUnits);
             RouteRiskPreview risk = TroopAirliftMath.previewRouteRisk(graph, activeRoute, pad.boardedUnits);
 
             // Mode & route selector
             contentTable.table(Tex.button, top -> {
-                top.left().defaults().left().pad(2f);
-                top.add("发射台：[accent]" + padTier.displayName + "[] ｜ 模式："
-                    + (lMode == LaunchMode.BEACHHEAD ? "[scarlet]抢滩登陆（消耗×2 / 耗时×2 / 上限×0.5）[]" : "[#84f491]常规调动[]")).row();
+                top.left().margin(8f).defaults().left().growX().padBottom(4f);
+                top.add((lMode == LaunchMode.BEACHHEAD
+                    ? "[scarlet]抢滩登陆[]（消耗×2 · 耗时×2 · 上限×0.5）"
+                    : "[#84f491]常规调动[]") + " ｜ [accent]" + hops + " 跳[] · " + Strings.fixed((float)distMult, 2) + "× · 预计 " + Strings.fixed(travelSec, 1) + "s").row();
 
                 if(lMode == LaunchMode.REGULAR){
                     top.table(btns -> {
-                        btns.left().defaults().height(40f).padRight(8f);
+                        btns.left().defaults().height(38f).growX().padRight(6f);
                         btns.button("安全航道" + (safeRoute != null ? (" (" + (safeRoute.length - 1) + "跳)") : " (不可达)"),
                             Styles.flatTogglet, () -> {
                                 if(safeRoute != null){
                                     chosenRouteMode[0] = RouteMode.SAFE;
                                     rebuild[0].run();
                                 }
-                            }).width(205f).checked(chosenRouteMode[0] == RouteMode.SAFE).disabled(safeRoute == null);
+                            }).checked(chosenRouteMode[0] == RouteMode.SAFE).disabled(safeRoute == null);
                         btns.button("快速航道 (" + (fastRoute.length - 1) + "跳)",
                             Styles.flatTogglet, () -> {
                                 chosenRouteMode[0] = RouteMode.FAST;
                                 rebuild[0].run();
-                            }).width(205f).checked(chosenRouteMode[0] == RouteMode.FAST);
-                    }).padTop(4f).row();
-                    if(safeRoute == null){
-                        top.add("[lightgray]安全航道已置灰：不存在全程经由己方未交战区块的连通路径。").wrap().width(430f).row();
-                    }
+                            }).checked(chosenRouteMode[0] == RouteMode.FAST).padRight(0f);
+                    }).growX().row();
                 }else{
-                    top.add("[lightgray]抢滩目标为直接相邻区块（1 跳），接管无核心区块时将自动附身最高阶单位。").wrap().width(430f).row();
+                    top.add("[lightgray]抢滩目标为相邻无核区块，降落后将自动接管最高阶单位。").wrap().width(panelW - 32f).row();
                 }
-            }).growX().row();
 
-            // Travel time & AA risk preview
-            contentTable.table(Tex.button, mid -> {
-                mid.left().defaults().left().pad(2f);
-                mid.add("[accent]航程与防空风险预估[]（起飞即锁定航线，中途不改道）").row();
-                mid.add("航线跳数：[accent]" + hops + " 跳[] ｜ 距离倍率：[accent]" + Strings.fixed((float)distMult, 2)
-                    + "×[] ｜ 预计总耗时：[accent]" + Strings.fixed(travelSec, 1) + " 秒[]").row();
+                // AA risk & naval warning
                 if(risk.hostileSectorCount == 0){
-                    mid.add("[#84f491]沿途无敌方或交战区块，预计防空损耗：0%（无击落风险）").row();
+                    top.add("[#84f491]沿途防空风险：0%（全程安全）").row();
                 }else{
                     String riskColor = risk.hasShootdownRisk ? "[scarlet]" : "[accent]";
                     String tierName = risk.highestThreat != null ? risk.highestThreat.displayName : "未知";
-                    mid.add(riskColor + "沿途飞越 " + risk.hostileSectorCount + " 个危险区块（最高威胁：" + tierName
-                        + "），预计血量损耗：" + Math.round(risk.predictedHpLossRatio * 100f) + "%[]").row();
-                    mid.add(risk.hasShootdownRisk
-                        ? ("[scarlet]警告：存在空中击落风险（预估击毁 " + risk.predictedCasualties + " / " + risk.totalUnits + " 台），幸存者将承受 45 秒轨道受创！")
-                        : "[#ffd37f]受防空打击后幸存单位落地将附加 45 秒「轨道受创」（受治疗-50%、护甲-20%）。").wrap().width(430f).row();
+                    top.add(riskColor + "飞越 " + risk.hostileSectorCount + " 个危险区块（" + tierName
+                        + "），预计血量损耗 " + Math.round(risk.predictedHpLossRatio * 100f) + "%"
+                        + (risk.hasShootdownRisk ? (" · 预计击落 " + risk.predictedCasualties + "/" + risk.totalUnits + " 台") : "") + "[]").wrap().width(panelW - 32f).row();
                 }
 
-                // Non-blocking red warning if payload contains naval units & target has no deep water
                 boolean hasNaval = false;
                 for(int i = 0; i < pad.boardedUnits.size(); i++){
                     if(pad.boardedUnits.get(i).naval){
@@ -3143,58 +3126,47 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                     }
                 }
                 if(hasNaval && tm.isKnownWithoutDeepWater(target)){
-                    mid.add("[scarlet]警告：舱内包含海军单位，但目标区块已勘测无深水区域！海军降落时将因无合法水域落点而爆炸销毁（非阻塞提示，仍可发射）。").wrap().width(430f).row();
-                }
-
-                if(payloadErr != null){
-                    mid.add("[scarlet]当前舱内载荷校验未通过：" + payloadErr).wrap().width(430f).row();
+                    top.add("[scarlet]警告：舱内含海军单位，但目标无深水区，降落时将销毁。").wrap().width(panelW - 32f).row();
                 }
             }).growX().row();
 
-            // Material consumption comparison (conveyor-supplied)
+            // Compact 2-column material cost preview
             contentTable.table(Tex.button, costCard -> {
-                costCard.left().defaults().left().pad(2f);
-                costCard.add("[accent]发射所需材料（传送带实体供料）").row();
+                costCard.left().margin(8f).defaults().left().growX().padBottom(4f);
+                costCard.add("[accent]所需材料[] [lightgray](传送带供料)[]").row();
                 java.util.LinkedHashMap<String, Integer> req = TroopAirliftMath.computeLaunchCost(
                     padTier, Math.max(cp, padTier.fixedLaunchCost ? 20 : 0), hops, lMode
                 );
-                for(java.util.Map.Entry<String, Integer> e : req.entrySet()){
-                    Item item = content.item(e.getKey());
-                    int need = e.getValue().intValue();
-                    int have = item != null ? pad.items.get(item) : 0;
-                    String col = have >= need ? "[#84f491]" : "[scarlet]";
-                    costCard.table(r -> {
-                        r.left();
-                        if(item != null) r.image(item.uiIcon).size(20f).padRight(6f);
-                        r.add((item != null ? item.localizedName : e.getKey()) + "：" + col + have + " / " + need);
-                    }).row();
-                }
-            }).growX().row();
-
-            // Confirm buttons
-            contentTable.table(btns -> {
-                btns.left().defaults().height(46f).padRight(8f);
-                btns.button("锁定航线", Icon.ok, () -> {
-                    pad.lockRoute(target.id, lMode, chosenRouteMode[0], activeRoute);
-                    ui.showInfoFade("已锁定航线 → " + target.name() + "（" + hops + " 跳），请等待传送带供料与电力蓄能完成后起飞");
-                    dlg.hide();
-                    PlanetDialog.this.hide();
-                }).width(210f);
-
-                btns.button("锁定并立即发射", Icon.play, () -> {
-                    pad.lockRoute(target.id, lMode, chosenRouteMode[0], activeRoute);
-                    if(pad.tryLaunch()){
-                        dlg.hide();
-                        PlanetDialog.this.hide();
-                    }else{
-                        rebuild[0].run();
+                costCard.table(grid -> {
+                    grid.left().defaults().left().padRight(14f).padTop(2f);
+                    int col = 0;
+                    for(java.util.Map.Entry<String, Integer> e : req.entrySet()){
+                        Item item = content.item(e.getKey());
+                        int need = e.getValue().intValue();
+                        int have = item != null ? pad.items.get(item) : 0;
+                        String colTag = have >= need ? "[#84f491]" : "[scarlet]";
+                        grid.table(r -> {
+                            r.left();
+                            if(item != null) r.image(item.uiIcon).size(18f).padRight(5f);
+                            r.add((item != null ? item.localizedName : e.getKey()) + " " + colTag + have + "/" + need);
+                        });
+                        if(++col % 2 == 0) grid.row();
                     }
-                }).width(210f);
+                }).growX().row();
             }).growX().row();
         };
 
         rebuild[0].run();
-        dlg.cont.pane(contentTable).width(490f).maxHeight(560f);
+        dlg.cont.pane(contentTable).width(panelW).maxHeight(460f);
+        // Single confirmation action: lock route & return smoothly to the TroopLaunchPad console.
+        dlg.buttons.button("确认航线", Icon.ok, () -> {
+            int[] activeRoute = (lMode == LaunchMode.REGULAR && chosenRouteMode[0] == RouteMode.SAFE && safeRoute != null)
+                ? safeRoute : fastRoute;
+            pad.lockRoute(target.id, lMode, chosenRouteMode[0], activeRoute);
+            dlg.hide();
+            PlanetDialog.this.hide();
+            Core.app.post(pad::showBayManagementDialog);
+        }).size(210f, 64f);
         dlg.show();
     }
 

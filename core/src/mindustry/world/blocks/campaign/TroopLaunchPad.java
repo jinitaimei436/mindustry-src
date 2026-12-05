@@ -489,13 +489,13 @@ public class TroopLaunchPad extends Block{
             String payloadErr = TroopAirliftMath.validatePayload(padTier, launchMode, boardedUnits);
             if(payloadErr != null) return payloadErr;
             if(!hasLockedRoute()){
-                return "请先点击星图选择并锁定目标航线";
+                return "请先选择目标航线";
             }
             if(!isCharged()){
                 return "电力蓄能尚未完成（" + (int)(chargeFraction() * 100f) + "%）";
             }
             if(!hasRequiredMaterials()){
-                return "传送带供料不足，请等待所需材料输送齐备";
+                return "传送带供料不足";
             }
             return null;
         }
@@ -718,28 +718,27 @@ public class TroopLaunchPad extends Block{
                 return;
             }
 
+            // Single clean entry into the unified Troop Launch Pad console.
             table.button(Icon.units, Styles.cleari, () -> {
                 showBayManagementDialog();
                 deselect();
-            }).size(44f).tooltip("舱室登舱管理");
-
-            table.button(Icon.upOpen, Styles.cleari, () -> {
-                if(state.hasSector() && ui != null && ui.planet != null){
-                    ui.planet.showTroopLaunchSelect(state.getSector(), this);
-                }
-                deselect();
-            }).size(44f).tooltip("星图选择发射目标与航线");
-
-            table.button(Icon.play, Styles.cleari, () -> {
-                tryLaunch();
-                deselect();
-            }).size(44f).tooltip("确认跨区块发射");
+            }).size(44f).tooltip(padTier.displayName);
         }
 
-        /** Opens the pad's internal boarding & launch readiness management dialog. */
+        /** Opens the unified Troop Launch Pad console (route, boarding, supply, and single launch button). */
         public void showBayManagementDialog(){
-            BaseDialog dialog = new BaseDialog(padTier.displayName + " · 舱室与供料管理");
+            BaseDialog dialog = new BaseDialog(padTier.displayName);
             dialog.addCloseButton();
+
+            float panelW = Math.min(480f, Math.max(320f, Core.graphics.getWidth() / Scl.scl(1f) - 48f));
+            Seq<TacticalFormation> initForms = new Seq<>();
+            if(padTier.allowFormation){
+                FormationManager.get().getTeamFormations(team, initForms);
+            }
+            // Tab state: false = formations, true = solo units
+            boolean[] soloTab = new boolean[]{!padTier.allowFormation || initForms.isEmpty()};
+            int[] lastSig = new int[]{Integer.MIN_VALUE};
+            float[] pollTimer = new float[]{0f};
 
             Table body = new Table();
             Runnable[] rebuild = new Runnable[1];
@@ -748,143 +747,129 @@ public class TroopLaunchPad extends Block{
                 body.top().left().defaults().left().growX().padBottom(6f);
 
                 // Reserved non-procedural UI header art slot
-                TroopAirliftAssets.addOptionalUiArtSlot(body, TroopAirliftAssets.UI_TROOP_PAD_HEADER, 440f, 56f);
+                TroopAirliftAssets.addOptionalUiArtSlot(body, TroopAirliftAssets.UI_TROOP_PAD_HEADER, panelW - 20f, 52f);
 
-                // Summary card
-                body.table(Tex.button, sum -> {
-                    sum.left().defaults().left().pad(2f);
-                    sum.add("[accent]" + padTier.displayName + "[]（允许 T" + padTier.minUnitTier + "–T" + padTier.maxUnitTier + "）").row();
-                    String capInfo = padTier.allowBeachhead
-                        ? ("常规上限 " + padTier.regularCapCp + " 点 ｜ 抢滩上限 " + padTier.beachheadCapCp + " 点")
-                        : ("固定 1 台 T5（20 点，禁止编队与抢滩）");
-                    sum.add("[lightgray]" + capInfo).row();
-                    sum.label(() -> "已登舱：[accent]" + boardedUnits.size() + " 台 / " + boardedCp() + " 点[]"
-                        + " ｜ 召回途中：" + summonedUnitIds.size + " 台"
-                        + " ｜ 最慢移速：" + Strings.fixed(TroopAirliftMath.computeMinPayloadSpeed(boardedUnits), 2)).row();
-                    sum.label(() -> {
+                // 1. Compact status & target route card
+                body.table(Tex.button, card -> {
+                    card.left().margin(8f).defaults().left().growX().padBottom(4f);
+
+                    String capSummary = padTier.allowBeachhead
+                        ? ("T" + padTier.minUnitTier + "–T" + padTier.maxUnitTier + " ｜ 常规 " + padTier.regularCapCp + "点 / 抢滩 " + padTier.beachheadCapCp + "点")
+                        : "仅限单台 T5（20点 · 禁用编队与抢滩）";
+                    card.add("[lightgray]" + capSummary).row();
+
+                    card.label(() -> {
                         if(cooldownTicks > 0f){
-                            return "[scarlet]发射冷却中：剩余 " + Strings.fixed(cooldownTicks / 60f, 1) + " 秒";
+                            return "[scarlet]冷却中：" + Strings.fixed(cooldownTicks / 60f, 1) + "s";
                         }
-                        return "电力蓄能：" + (isCharged() ? "[#84f491]100% 就绪" : ("[accent]" + (int)(chargeFraction() * 100f) + "%"))
-                            + "（" + (int)padTier.chargePowerPerSec + "/s × " + (int)padTier.chargeSeconds + "s）";
+                        String pwr = isCharged() ? "[#84f491]蓄能就绪" : ("[accent]蓄能 " + (int)(chargeFraction() * 100f) + "%");
+                        return pwr + " [lightgray](" + (int)padTier.chargePowerPerSec + "/s × " + (int)padTier.chargeSeconds + "s)";
                     }).row();
-                }).growX().row();
 
-                // Material supply status (conveyor-fed)
-                body.table(Tex.button, mat -> {
-                    mat.left().defaults().left().pad(2f);
-                    mat.add("[accent]传送带供料状态[]（必须通过传送带向本发射台输入）").row();
-                    if(!hasLockedRoute()){
-                        mat.add("[lightgray]尚未锁定目标航线。点击下方「星图选点」后将自动计算精确超线性消耗。").wrap().width(440f).row();
-                    }else{
-                        LinkedHashMap<String, Integer> req = currentRequiredItems();
-                        for(Map.Entry<String, Integer> e : req.entrySet()){
-                            Item item = content.item(e.getKey());
-                            int need = e.getValue().intValue();
-                            int have = item != null ? items.get(item) : 0;
-                            String color = have >= need ? "[#84f491]" : "[scarlet]";
-                            mat.table(r -> {
-                                r.left();
-                                if(item != null) r.image(item.uiIcon).size(20f).padRight(6f);
-                                r.add((item != null ? item.localizedName : e.getKey()) + "：" + color + have + " / " + need);
-                            }).row();
+                    card.image().color(Pal.accent).fillX().height(2f).padTop(2f).padBottom(2f).row();
+
+                    // Single entry for selecting / clearing target route
+                    card.table(routeRow -> {
+                        routeRow.left();
+                        String destText;
+                        if(hasLockedRoute() && state.hasSector() && targetSectorId >= 0 && targetSectorId < state.getSector().planet.sectors.size){
+                            Sector t = state.getSector().planet.sectors.get(targetSectorId);
+                            String modeTag = launchMode == LaunchMode.BEACHHEAD
+                                ? "[scarlet]抢滩[]"
+                                : (routeMode == RouteMode.SAFE ? "[#84f491]安全[]" : "[accent]快速[]");
+                            destText = "目标：[accent]" + t.name() + "[]（" + modeTag + "·" + lockedHops() + "跳）";
+                        }else{
+                            destText = "[lightgray]目标航线：未设定";
                         }
-                    }
-                }).growX().row();
+                        routeRow.add(destText).growX().left().wrap();
 
-                // Boarded units list
-                body.add("[accent]舱内已登舱部队（" + boardedUnits.size() + " 台）").padTop(4f).row();
-                if(boardedUnits.isEmpty()){
-                    body.add("[lightgray]舱室为空，请在下方选择编队或单兵登舱。").row();
-                }else{
-                    Drawable slotBg = TroopAirliftAssets.drawableOrFallback(TroopAirliftAssets.UI_TROOP_BAY_SLOT, Tex.button);
-                    body.table(slotBg, list -> {
-                        list.left().defaults().left().pad(2f);
-                        for(int i = 0; i < boardedUnits.size(); i++){
-                            TroopUnitSnapshot snap = boardedUnits.get(i);
-                            UnitType ut = content.unit(snap.unitTypeName);
-                            String formTag = snap.formationGroupId > 0 ? (" [accent][编队#" + snap.formationGroupId + "][]") : " [lightgray][单兵][]";
-                            list.table(r -> {
-                                r.left();
-                                if(ut != null) r.image(ut.uiIcon).size(22f).padRight(6f);
-                                r.add((ut != null ? ut.localizedName : snap.unitTypeName)
-                                    + " T" + snap.tier + " (" + snap.commandPoints + "点) HP "
-                                    + Math.round(snap.health) + "/" + Math.round(snap.maxHealth) + formTag);
-                            }).row();
+                        routeRow.button(hasLockedRoute() ? "更换目标" : "选择目标", Icon.upOpen, () -> {
+                            dialog.hide();
+                            if(state.hasSector() && ui != null && ui.planet != null){
+                                ui.planet.showTroopLaunchSelect(state.getSector(), this);
+                            }
+                        }).size(126f, 38f).padLeft(6f);
+
+                        if(hasLockedRoute()){
+                            routeRow.button(Icon.cancelSmall, Styles.cleari, () -> {
+                                clearLockedRoute();
+                                rebuild[0].run();
+                            }).size(38f).padLeft(4f).tooltip("清除锁定航线");
                         }
                     }).growX().row();
-                }
 
-                // Action bar for boarded units + route + launch
-                body.table(acts -> {
-                    acts.left().defaults().height(42f).padRight(6f);
-                    acts.button("全部卸舱", Icon.cancel, () -> {
-                        int n = unloadAllBoardedUnits();
-                        if(ui != null) ui.showInfoFade("已卸舱释放 " + n + " 台单位");
-                        rebuild[0].run();
-                    }).width(135f).disabled(b -> boardedUnits.isEmpty() && summonedUnitIds.isEmpty());
-
-                    acts.button("星图选点", Icon.upOpen, () -> {
-                        dialog.hide();
-                        if(state.hasSector() && ui != null && ui.planet != null){
-                            ui.planet.showTroopLaunchSelect(state.getSector(), this);
-                        }
-                    }).width(140f);
-
-                    acts.button("确认发射", Icon.play, () -> {
-                        if(tryLaunch()){
-                            dialog.hide();
-                        }else{
-                            rebuild[0].run();
-                        }
-                    }).width(140f);
-                }).growX().row();
-
-                // Reserved optional launch button animated flourish slot
-                TroopAirliftAssets.addOptionalUiAnimSlot(body, TroopAirliftAssets.UI_TROOP_LAUNCH_BTN_ANIM, 10f, 180f, 24f);
-
-                // Selectable formations in current sector
-                body.add("[accent]本区战术编队登舱").padTop(6f).row();
-                if(!padTier.allowFormation){
-                    body.add("[scarlet]特种兵员发射台禁止搭载编队，仅支持单台 T5 单兵。").row();
-                }else{
-                    Seq<TacticalFormation> forms = new Seq<>();
-                    FormationManager.get().getTeamFormations(team, forms);
-                    if(forms.isEmpty()){
-                        body.add("[lightgray]当前区块暂无已组建的战术编队。").row();
-                    }else{
-                        for(int i = 0; i < forms.size; i++){
-                            TacticalFormation f = forms.get(i);
-                            Seq<Unit> members = new Seq<>();
-                            FormationManager.get().getLivingMembers(f, members);
-                            int fCp = 0;
-                            boolean tierOk = !members.isEmpty();
-                            for(int j = 0; j < members.size; j++){
-                                int t = SectorTroopAirliftManager.classifyUnitTier(members.get(j).type);
-                                if(!padTier.acceptsUnitTier(t)) tierOk = false;
-                                fCp += TroopAirliftMath.commandPointsForTier(t);
-                            }
-                            boolean fits = tierOk && (boardedCp() + fCp <= padTier.regularCapCp);
-                            final TacticalFormation formRef = f;
-                            final int formCp = fCp;
-                            final boolean tierOkFinal = tierOk;
-                            final boolean fitsFinal = fits;
-                            body.table(Tex.button, row -> {
-                                row.left();
-                                row.add("编队 #" + f.id + "（" + members.size + " 台 / " + formCp + " 点）"
-                                    + (tierOkFinal ? "" : " [scarlet][含超阶单位][]")).growX().left();
-                                row.button("召回登舱", Icon.add, () -> {
-                                    int cnt = summonFormation(formRef);
-                                    if(ui != null) ui.showInfoFade("已召回编队 #" + formRef.id + "（" + cnt + " 台）前往登舱");
-                                    rebuild[0].run();
-                                }).size(120f, 38f).disabled(!fitsFinal);
-                            }).growX().row();
+                    // Live conveyor-fed supply readout (compact 2-column grid)
+                    if(hasLockedRoute()){
+                        LinkedHashMap<String, Integer> req = currentRequiredItems();
+                        if(!req.isEmpty()){
+                            card.table(matGrid -> {
+                                matGrid.left().defaults().left().padRight(14f).padTop(2f);
+                                int col = 0;
+                                for(Map.Entry<String, Integer> e : req.entrySet()){
+                                    final Item item = content.item(e.getKey());
+                                    final int need = e.getValue().intValue();
+                                    final String fallbackName = e.getKey();
+                                    matGrid.table(cell -> {
+                                        cell.left();
+                                        if(item != null) cell.image(item.uiIcon).size(18f).padRight(5f);
+                                        cell.label(() -> {
+                                            int have = item != null ? items.get(item) : 0;
+                                            String color = have >= need ? "[#84f491]" : "[scarlet]";
+                                            return (item != null ? item.localizedName : fallbackName) + " " + color + have + "/" + need;
+                                        });
+                                    });
+                                    if(++col % 2 == 0) matGrid.row();
+                                }
+                            }).growX().padTop(2f).row();
                         }
                     }
-                }
+                }).growX().row();
 
-                // Selectable solo units in current sector
-                body.add("[accent]本区空闲单兵登舱").padTop(6f).row();
+                // 2. Boarded units section
+                body.table(Tex.button, bay -> {
+                    bay.left().margin(8f).defaults().left().growX().padBottom(4f);
+
+                    bay.table(hdr -> {
+                        hdr.left();
+                        String sum = "[accent]舱内已登舱[]" + "（" + boardedUnits.size() + " 台 · " + boardedCp() + " 点"
+                            + (summonedUnitIds.size > 0 ? (" · 召回中 " + summonedUnitIds.size + " 台") : "") + "）";
+                        hdr.add(sum).growX().left();
+                        if(!boardedUnits.isEmpty() || !summonedUnitIds.isEmpty()){
+                            hdr.button("全部卸舱", Icon.cancelSmall, () -> {
+                                int n = unloadAllBoardedUnits();
+                                if(ui != null) ui.showInfoFade("已卸舱释放 " + n + " 台单位");
+                                rebuild[0].run();
+                            }).size(116f, 34f);
+                        }
+                    }).growX().row();
+
+                    if(boardedUnits.isEmpty()){
+                        bay.add("[lightgray]舱室为空，请在下方选择部队登舱。").row();
+                    }else{
+                        Drawable slotBg = TroopAirliftAssets.drawableOrFallback(TroopAirliftAssets.UI_TROOP_BAY_SLOT, Styles.black3);
+                        bay.table(slotBg, list -> {
+                            list.left().margin(4f).defaults().left().padBottom(2f);
+                            for(int i = 0; i < boardedUnits.size(); i++){
+                                TroopUnitSnapshot snap = boardedUnits.get(i);
+                                UnitType ut = content.unit(snap.unitTypeName);
+                                String formTag = snap.formationGroupId > 0 ? (" [accent][编队#" + snap.formationGroupId + "][]") : "";
+                                list.table(r -> {
+                                    r.left();
+                                    if(ut != null) r.image(ut.uiIcon).size(20f).padRight(6f);
+                                    r.add((ut != null ? ut.localizedName : snap.unitTypeName)
+                                        + " [lightgray]T" + snap.tier + " (" + snap.commandPoints + "点) HP "
+                                        + Math.round(snap.health) + "/" + Math.round(snap.maxHealth) + "[]" + formTag);
+                                }).row();
+                            }
+                        }).growX().row();
+                    }
+                }).growX().row();
+
+                // 3. Boarding candidates (clean tab switch between Formations & Solo units)
+                Seq<TacticalFormation> forms = new Seq<>();
+                if(padTier.allowFormation){
+                    FormationManager.get().getTeamFormations(team, forms);
+                }
                 Seq<Unit> soloCandidates = new Seq<>();
                 if(Groups.unit != null){
                     for(Unit u : Groups.unit){
@@ -895,38 +880,128 @@ public class TroopLaunchPad extends Block{
                         soloCandidates.add(u);
                     }
                 }
-                if(soloCandidates.isEmpty()){
-                    body.add("[lightgray]当前无符合本发射台阶数要求的空闲单兵。").row();
-                }else{
-                    int shown = Math.min(soloCandidates.size, 30);
-                    for(int i = 0; i < shown; i++){
-                        Unit u = soloCandidates.get(i);
-                        int tier = SectorTroopAirliftManager.classifyUnitTier(u.type);
-                        int cp = TroopAirliftMath.commandPointsForTier(tier);
-                        boolean alreadySummoned = summonedUnitIds.contains(u.id);
-                        boolean canBoard = canAcceptUnitIntoBay(u);
-                        final Unit unitRef = u;
-                        body.table(Tex.button, row -> {
-                            row.left();
-                            row.image(unitRef.type.uiIcon).size(24f).padRight(6f);
-                            row.add(unitRef.type.localizedName + " T" + tier + " (" + cp + "点) HP "
-                                + Math.round(unitRef.health) + "/" + Math.round(unitRef.maxHealth)).growX().left();
-                            row.button(alreadySummoned ? "召回中" : "召回登舱", Icon.add, () -> {
-                                summonUnit(unitRef);
-                                if(ui != null) ui.showInfoFade("已召回 " + unitRef.type.localizedName + " 前往发射台登舱");
-                                rebuild[0].run();
-                            }).size(120f, 38f).disabled(alreadySummoned || !canBoard);
-                        }).growX().row();
+
+                body.table(Tex.button, pick -> {
+                    pick.left().margin(8f).defaults().left().growX().padBottom(4f);
+
+                    if(padTier.allowFormation){
+                        pick.table(tabs -> {
+                            tabs.left().defaults().height(36f).growX().padRight(4f);
+                            tabs.button("战术编队 (" + forms.size + ")", Styles.flatTogglet, () -> {
+                                if(soloTab[0]){
+                                    soloTab[0] = false;
+                                    rebuild[0].run();
+                                }
+                            }).checked(!soloTab[0]);
+                            tabs.button("空闲单兵 (" + soloCandidates.size + ")", Styles.flatTogglet, () -> {
+                                if(!soloTab[0]){
+                                    soloTab[0] = true;
+                                    rebuild[0].run();
+                                }
+                            }).checked(soloTab[0]).padRight(0f);
+                        }).growX().padBottom(4f).row();
+                    }else{
+                        pick.add("[accent]可登舱 T5 单兵（" + soloCandidates.size + " 台）").row();
                     }
-                    if(soloCandidates.size > shown){
-                        body.add("[lightgray]仅展示前 " + shown + " 台符合条件的单兵（共 " + soloCandidates.size + " 台）").row();
+
+                    if(padTier.allowFormation && !soloTab[0]){
+                        if(forms.isEmpty()){
+                            pick.add("[lightgray]当前区块暂无已组建的战术编队。").row();
+                        }else{
+                            for(int i = 0; i < forms.size; i++){
+                                TacticalFormation f = forms.get(i);
+                                Seq<Unit> members = new Seq<>();
+                                FormationManager.get().getLivingMembers(f, members);
+                                int fCp = 0;
+                                boolean tierOk = !members.isEmpty();
+                                for(int j = 0; j < members.size; j++){
+                                    int t = SectorTroopAirliftManager.classifyUnitTier(members.get(j).type);
+                                    if(!padTier.acceptsUnitTier(t)) tierOk = false;
+                                    fCp += TroopAirliftMath.commandPointsForTier(t);
+                                }
+                                boolean fits = tierOk && (boardedCp() + fCp <= padTier.regularCapCp);
+                                final TacticalFormation formRef = f;
+                                final int formCp = fCp;
+                                final boolean tierOkFinal = tierOk;
+                                final boolean fitsFinal = fits;
+                                pick.table(Styles.black3, row -> {
+                                    row.left().margin(5f);
+                                    row.add("编队 #" + f.id + "（" + members.size + " 台 / " + formCp + " 点）"
+                                        + (tierOkFinal ? "" : " [scarlet][含超阶单位][]")).growX().left();
+                                    row.button("登舱", Icon.add, () -> {
+                                        int cnt = summonFormation(formRef);
+                                        if(ui != null) ui.showInfoFade("已召回编队 #" + formRef.id + "（" + cnt + " 台）前往登舱");
+                                        rebuild[0].run();
+                                    }).size(96f, 36f).disabled(!fitsFinal);
+                                }).growX().row();
+                            }
+                        }
+                    }else{
+                        if(soloCandidates.isEmpty()){
+                            pick.add("[lightgray]当前无符合本发射台阶数要求的空闲单兵。").row();
+                        }else{
+                            int shown = Math.min(soloCandidates.size, 30);
+                            for(int i = 0; i < shown; i++){
+                                Unit u = soloCandidates.get(i);
+                                int tier = SectorTroopAirliftManager.classifyUnitTier(u.type);
+                                int cp = TroopAirliftMath.commandPointsForTier(tier);
+                                boolean alreadySummoned = summonedUnitIds.contains(u.id);
+                                boolean canBoard = canAcceptUnitIntoBay(u);
+                                final Unit unitRef = u;
+                                pick.table(Styles.black3, row -> {
+                                    row.left().margin(5f);
+                                    row.image(unitRef.type.uiIcon).size(22f).padRight(6f);
+                                    row.add(unitRef.type.localizedName + " [lightgray]T" + tier + " (" + cp + "点) HP "
+                                        + Math.round(unitRef.health) + "/" + Math.round(unitRef.maxHealth) + "[]").growX().left();
+                                    row.button(alreadySummoned ? "召回中" : "登舱", Icon.add, () -> {
+                                        summonUnit(unitRef);
+                                        if(ui != null) ui.showInfoFade("已召回 " + unitRef.type.localizedName + " 前往发射台登舱");
+                                        rebuild[0].run();
+                                    }).size(96f, 36f).disabled(alreadySummoned || !canBoard);
+                                }).growX().row();
+                            }
+                            if(soloCandidates.size > shown){
+                                pick.add("[lightgray]仅展示前 " + shown + " 台符合条件的单兵（共 " + soloCandidates.size + " 台）").row();
+                            }
+                        }
                     }
-                }
+                }).growX().row();
+
+                // Reserved optional launch button animated flourish slot
+                TroopAirliftAssets.addOptionalUiAnimSlot(body, TroopAirliftAssets.UI_TROOP_LAUNCH_BTN_ANIM, 10f, 180f, 24f);
+
+                lastSig[0] = boardedUnits.size() * 997 + summonedUnitIds.size * 31 + targetSectorId * 7
+                    + launchMode.ordinal() * 3 + routeMode.ordinal();
             };
 
+            // Silently auto-refresh when units finish walking into the bay (no manual Refresh button needed)
+            body.update(() -> {
+                pollTimer[0] += Time.delta;
+                if(pollTimer[0] < 15f) return;
+                pollTimer[0] = 0f;
+                int sig = boardedUnits.size() * 997 + summonedUnitIds.size * 31 + targetSectorId * 7
+                    + launchMode.ordinal() * 3 + routeMode.ordinal();
+                if(sig != lastSig[0]){
+                    rebuild[0].run();
+                }
+            });
+
             rebuild[0].run();
-            dialog.cont.pane(body).width(490f).maxHeight(540f).growY();
-            dialog.buttons.button("刷新", Icon.refresh, () -> rebuild[0].run()).size(140f, 54f);
+            dialog.cont.pane(body).width(panelW).maxHeight(520f).growY().row();
+            dialog.cont.label(() -> {
+                String blocker = checkLaunchBlocker();
+                return blocker == null ? "[#84f491]一切就绪，可以发射" : "[scarlet]待就绪：" + blocker;
+            }).width(panelW).wrap().padTop(6f);
+
+            // Single, exclusive launch trigger in the entire UI flow
+            dialog.buttons.button("发射", Icon.play, () -> {
+                if(tryLaunch()){
+                    dialog.hide();
+                }else{
+                    rebuild[0].run();
+                }
+            }).size(210f, 64f).disabled(b -> checkLaunchBlocker() != null);
+
             dialog.show();
         }
 
