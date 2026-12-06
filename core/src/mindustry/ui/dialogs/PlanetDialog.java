@@ -45,6 +45,7 @@ import mindustry.type.*;
 import mindustry.type.Planet.*;
 import mindustry.ui.*;
 import mindustry.ui.fragments.*;
+import mindustry.world.Block;
 import mindustry.world.blocks.campaign.TroopLaunchPad.*;
 import mindustry.world.blocks.storage.*;
 import mindustry.world.blocks.storage.CoreBlock.*;
