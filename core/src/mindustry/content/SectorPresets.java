@@ -3,6 +3,7 @@ package mindustry.content;
 import arc.util.*;
 import mindustry.maps.*;
 import mindustry.type.*;
+import mindustry.ui.fragments.*;
 
 import static mindustry.content.Planets.*;
 
@@ -17,6 +18,15 @@ public class SectorPresets{
     onset, aegis, lake, intersect, basin, atlas, split, marsh, peaks, ravine, caldera,
     stronghold, crevice, siege, crossroads, karst, origin;
 
+    public static void applyTutorialSettings(boolean enabled){
+        if(groundZero != null){
+            groundZero.addStartingItems = enabled;
+            groundZero.overrideLaunchDefaults = enabled;
+            groundZero.noLighting = enabled;
+            groundZero.startWaveTimeMultiplier = enabled ? 3f : 2f;
+        }
+    }
+
     public static void load(){
         //region serpulo
 
@@ -26,14 +36,16 @@ public class SectorPresets{
             difficulty = 1;
             rules = r -> {
                 r.winWave = captureWave;
-                r.waves = true;
-                r.waveTimer = true;
-                r.waitEnemies = false;
-                r.limitMapArea = false;
-                r.mission = null;
-                r.objectives.clear();
-                r.initialWaveSpacing = 0f;
-                if(r.waveSpacing <= 0f) r.waveSpacing = 2f * Time.toMinutes;
+                if(!HintsFragment.isTutorialEnabled()){
+                    r.waves = true;
+                    r.waveTimer = true;
+                    r.waitEnemies = false;
+                    r.limitMapArea = false;
+                    r.mission = null;
+                    r.objectives.clear();
+                    r.initialWaveSpacing = 0f;
+                    if(r.waveSpacing <= 0f) r.waveSpacing = 2f * Time.toMinutes;
+                }
             };
         }};
 
@@ -247,5 +259,6 @@ public class SectorPresets{
         }};
 
         //endregion
+        applyTutorialSettings(HintsFragment.isTutorialEnabled());
     }
 }

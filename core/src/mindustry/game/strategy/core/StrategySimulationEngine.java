@@ -47,7 +47,13 @@ public class StrategySimulationEngine{
 
     public void removeSector(int sectorId){
         sectors.remove(sectorId);
-        routes.removeIf(r -> r.fromSectorId == sectorId || r.toSectorId == sectorId);
+        Iterator<LogisticsRoute> it = routes.iterator();
+        while(it.hasNext()){
+            LogisticsRoute r = it.next();
+            if(r.fromSectorId == sectorId || r.toSectorId == sectorId){
+                it.remove();
+            }
+        }
     }
 
     public void addRoute(LogisticsRoute route){
@@ -55,7 +61,12 @@ public class StrategySimulationEngine{
     }
 
     public void clearRoutesFrom(int fromSectorId){
-        routes.removeIf(r -> r.fromSectorId == fromSectorId);
+        Iterator<LogisticsRoute> it = routes.iterator();
+        while(it.hasNext()){
+            if(it.next().fromSectorId == fromSectorId){
+                it.remove();
+            }
+        }
     }
 
     public void enqueueTroopDispatch(TroopDispatchOrder order){
@@ -123,10 +134,8 @@ public class StrategySimulationEngine{
                         for(Map.Entry<String, Float> e : s.solvedImportRates.entrySet()){
                             float delta = e.getValue() * subStep;
                             if(delta > 1e-6f){
-                                s.foregroundPendingDelivery.put(
-                                    e.getKey(),
-                                    s.foregroundPendingDelivery.getOrDefault(e.getKey(), 0f) + delta
-                                );
+                                Float prev = s.foregroundPendingDelivery.get(e.getKey());
+                                s.foregroundPendingDelivery.put(e.getKey(), (prev != null ? prev : 0f) + delta);
                             }
                         }
                     }
@@ -216,10 +225,8 @@ public class StrategySimulationEngine{
                     if(!dst.foregroundActive){
                         dst.addStored(ship.itemName, ship.amount);
                     }else if(!dst.requireExplicitImportDemand){
-                        dst.foregroundPendingDelivery.put(
-                            ship.itemName,
-                            dst.foregroundPendingDelivery.getOrDefault(ship.itemName, 0f) + ship.amount
-                        );
+                        Float prev = dst.foregroundPendingDelivery.get(ship.itemName);
+                        dst.foregroundPendingDelivery.put(ship.itemName, (prev != null ? prev : 0f) + ship.amount);
                     }
                 }
                 it.remove();

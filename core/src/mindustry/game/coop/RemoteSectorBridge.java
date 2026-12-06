@@ -104,8 +104,13 @@ public class RemoteSectorBridge{
     public synchronized void queueDelivery(String planetName, int sectorId, String itemName, int amount){
         if(planetName == null || itemName == null || amount <= 0) return;
         SectorOccupancy.SectorKey key = new SectorOccupancy.SectorKey(planetName, sectorId);
-        HashMap<String, Integer> map = pendingDeliveries.computeIfAbsent(key, k -> new HashMap<>());
-        map.put(itemName, map.getOrDefault(itemName, 0) + amount);
+        HashMap<String, Integer> map = pendingDeliveries.get(key);
+        if(map == null){
+            map = new HashMap<>();
+            pendingDeliveries.put(key, map);
+        }
+        Integer prev = map.get(itemName);
+        map.put(itemName, (prev != null ? prev : 0) + amount);
     }
 
     /** Drains queued deliveries for the specified remote sector. */
@@ -166,7 +171,8 @@ public class RemoteSectorBridge{
                     if(build instanceof LandingPad.LandingPadBuild pad && build.block instanceof LandingPad block && pad.config != null){
                         float cycleTicks = Math.max(1f, block.cooldownTime + block.arrivalDuration);
                         float ratePerSec = (60f / cycleTicks) * block.itemCapacity;
-                        demands.put(pad.config.name, demands.getOrDefault(pad.config.name, 0f) + ratePerSec);
+                        Float prevDemand = demands.get(pad.config.name);
+                        demands.put(pad.config.name, (prevDemand != null ? prevDemand : 0f) + ratePerSec);
                     }
                 }
             }

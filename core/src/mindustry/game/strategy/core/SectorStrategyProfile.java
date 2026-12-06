@@ -114,7 +114,8 @@ public class SectorStrategyProfile{
     }
 
     public float getStored(String itemName){
-        return storedItems.getOrDefault(itemName, 0f);
+        Float val = storedItems.get(itemName);
+        return val != null ? val : 0f;
     }
 
     public void setStored(String itemName, float amount){
@@ -134,14 +135,17 @@ public class SectorStrategyProfile{
     }
 
     public float getNetRate(String itemName){
-        return solvedNetRates.getOrDefault(itemName, 0f);
+        Float val = solvedNetRates.get(itemName);
+        return val != null ? val : 0f;
     }
 
     public float getExportRate(String itemName){
-        return solvedExportRates.getOrDefault(itemName, 0f);
+        Float val = solvedExportRates.get(itemName);
+        return val != null ? val : 0f;
     }
 
     public float getImportRate(String itemName){
-        return solvedImportRates.getOrDefault(itemName, 0f);
+        Float val = solvedImportRates.get(itemName);
+        return val != null ? val : 0f;
     }
 }

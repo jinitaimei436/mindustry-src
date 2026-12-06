@@ -36,7 +36,8 @@ public class TroopDispatchOrder{
 
     public TroopDispatchOrder addUnits(String unitName, int count){
         if(count > 0){
-            unitCounts.put(unitName, unitCounts.getOrDefault(unitName, 0) + count);
+            Integer prev = unitCounts.get(unitName);
+            unitCounts.put(unitName, (prev != null ? prev : 0) + count);
         }
         return this;
     }

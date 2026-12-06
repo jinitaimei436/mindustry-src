@@ -16,6 +16,7 @@ import mindustry.content.*;
 import mindustry.core.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
+import mindustry.game.coop.*;
 import mindustry.gen.*;
 import mindustry.input.*;
 import mindustry.ui.*;
@@ -27,11 +28,15 @@ import mindustry.world.meta.*;
 import static mindustry.Vars.*;
 
 public class HintsFragment{
-    private static final Boolp isTutorial = () -> false;
+    public static final String KEY_TUTORIAL_CHOSEN = "campaign-tutorial-chosen";
+    public static final String KEY_TUTORIAL_ENABLED = "campaign-tutorial-enabled";
+    private static @Nullable Boolean hostTutorialOverride = null;
+
+    private static final Boolp isTutorial = () -> Vars.state.rules.sector == SectorPresets.groundZero.sector;
     private static final float foutTime = 0.6f;
 
     /** All hints to be displayed in the game. */
-    public Seq<Hint> hints = new Seq<>();
+    public Seq<Hint> hints = new Seq<>().add(DefaultHint.values()).as();
 
     @Nullable Hint current;
     Group group = new WidgetGroup();
@@ -39,12 +44,129 @@ public class HintsFragment{
     ObjectSet<Block> placedBlocks = new ObjectSet<>();
     Table last;
 
+    /** @return local player's saved campaign tutorial choice (defaults to true). */
+    public static boolean isLocalTutorialEnabled(){
+        return Core.settings == null || Core.settings.getBool(KEY_TUTORIAL_ENABLED, true);
+    }
+
+    /**
+     * @return whether campaign tutorials and hints should be active.
+     * In multiplayer, the host's setting is authoritative for all connected clients.
+     */
+    public static boolean isTutorialEnabled(){
+        if(net != null && net.isConnectedClient() && hostTutorialOverride != null){
+            return hostTutorialOverride.booleanValue();
+        }
+        return isLocalTutorialEnabled();
+    }
+
+    /** Persists the local tutorial choice, updates sector presets, and broadcasts to clients if hosting. */
+    public static void setLocalTutorialChoice(boolean enabled){
+        if(Core.settings != null){
+            Core.settings.put(KEY_TUTORIAL_ENABLED, enabled);
+            Core.settings.put(KEY_TUTORIAL_CHOSEN, true);
+        }
+        SectorPresets.applyTutorialSettings(isTutorialEnabled());
+        if(ui != null && ui.hints != null && !isTutorialEnabled()){
+            ui.hints.hideActiveWithoutFinishing();
+        }
+        if(net != null && net.server()){
+            MultiSectorCoordinator.get().broadcastTutorialSetting();
+        }
+    }
+
+    /** Applies or clears the host-authoritative tutorial setting on connected clients. */
+    public static void setHostTutorialOverride(@Nullable Boolean enabled){
+        hostTutorialOverride = enabled;
+        SectorPresets.applyTutorialSettings(isTutorialEnabled());
+        if(ui != null && ui.hints != null && !isTutorialEnabled()){
+            ui.hints.hideActiveWithoutFinishing();
+        }
+    }
+
     public void build(Group parent){
-        // Vanilla tutorial & hint popups disabled; Ground Zero plays as a normal campaign sector.
+        Events.on(BlockBuildEndEvent.class, event -> {
+            if(!event.breaking && event.unit == player.unit()){
+                placedBlocks.add(event.tile.block());
+            }
+
+            if(event.breaking){
+                events.add("break");
+            }
+        });
+
+        Events.on(ResetEvent.class, e -> {
+            placedBlocks.clear();
+            events.clear();
+        });
+
+        Events.on(BuildingBulletDestroyEvent.class, event -> {
+            if(state.isGame() && event.build.team == player.team()){
+                events.add("destroy");
+            }
+        });
+
+        Events.on(ConfigEvent.class, event -> {
+            if(event.player == player && event.tile instanceof PayloadBlockBuild<?>){
+                events.add("factorycontrol");
+            }
+        });
+
+        Events.on(BlockBuildBeginEvent.class, event -> {
+            if(event.breaking && event.tile != null && event.tile.team() == Team.derelict){
+                events.add("derelictbreak");
+            }
+        });
+
+        Events.run(Trigger.cannotUpgrade, () -> events.add("cannotupgrade"));
+        Events.run(Trigger.fireCreate, () -> events.add("fire"));
+
+        group.setFillParent(true);
+        group.touchable = Touchable.childrenOnly;
+        group.visibility = () -> isTutorialEnabled() && Core.settings.getBool("hints", true) && ui.hudfrag.shown();
+        group.update(() -> {
+            if(!isTutorialEnabled()){
+                if(current != null || last != null){
+                    hideActiveWithoutFinishing();
+                }
+                return;
+            }
+
+            if(current != null){
+                //current got completed
+                if(current.complete()){
+                    complete();
+                }else if(!current.show()){ //current became hidden
+                    hide();
+                }
+            }else if(hints.size > 0){
+                checkNext();
+            }
+
+            if(state.isGame() && !Core.scene.hasMouse()){
+                Tile hovered = world.tileWorld(Core.input.mouseWorldX(), Core.input.mouseWorldY());
+                if(hovered != null && hovered.build != null && hovered.team() == Team.derelict){
+                    events.add("derelictmouse");
+                }
+            }
+        });
+
+        parent.addChild(group);
+
+        checkNext();
+    }
+
+    public void hideActiveWithoutFinishing(){
+        if(last != null){
+            last.clearActions();
+            last.remove();
+            last = null;
+        }
+        current = null;
     }
 
     void checkNext(){
-        if(current != null) return;
+        if(!isTutorialEnabled() || current != null) return;
 
         hints.removeAll(h -> !h.valid() || h.finished() || (h.show() && h.complete()));
         hints.sort(Hint::order);
@@ -57,7 +179,7 @@ public class HintsFragment{
     }
 
     void display(Hint hint){
-        if(current != null) return;
+        if(!isTutorialEnabled() || current != null) return;
 
         group.fill(t -> {
             last = t;

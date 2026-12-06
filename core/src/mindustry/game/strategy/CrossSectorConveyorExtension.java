@@ -147,9 +147,10 @@ public class CrossSectorConveyorExtension implements CrossSectorExtension{
                     for(int i = 0; i < pattern.size(); i++){
                         Item item = content.item(pattern.get(i));
                         if(item != null){
+                            Float prev = profile.externalExportDemands.get(item.name);
                             profile.externalExportDemands.put(
                                 item.name,
-                                profile.externalExportDemands.getOrDefault(item.name, 0f) + perSlotRate
+                                (prev != null ? prev : 0f) + perSlotRate
                             );
                         }
                     }

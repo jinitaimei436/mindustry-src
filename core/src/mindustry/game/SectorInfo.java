@@ -8,6 +8,7 @@ import mindustry.content.*;
 import mindustry.ctype.*;
 import mindustry.game.strategy.*;
 import mindustry.game.strategy.core.*;
+import mindustry.game.troops.*;
 import mindustry.type.*;
 import mindustry.world.*;
 import mindustry.world.blocks.storage.CoreBlock.*;
@@ -42,6 +43,10 @@ public class SectorInfo{
     public int storageCapacity = 0;
     /** Whether a core is available here. */
     public boolean hasCore = true;
+    /** Whether friendly combat troops (excluding core ships) are alive in this sector. */
+    public boolean hasFriendlyUnits = false;
+    /** Whether enemy combat troops are alive in this sector. */
+    public boolean hasEnemyUnits = false;
     /** Last sector preset name set to this sector. */
     public @Nullable String lastPresetName;
     /** Last size of the map. */
@@ -221,6 +226,8 @@ public class SectorInfo{
         waves = state.rules.waves;
         attack = state.rules.attackMode;
         hasCore = entity != null;
+        hasFriendlyUnits = SectorTroopAirliftManager.hasLivingTroops(state.rules.defaultTeam);
+        hasEnemyUnits = state.enemies > 0 || SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam);
         bestCoreType = !hasCore ? Blocks.air : state.rules.defaultTeam.cores().max(e -> e.block.size).block;
         storageCapacity = entity != null ? entity.storageCapacity : 0;
         hasSpawns = spawner.countSpawns() > 0;

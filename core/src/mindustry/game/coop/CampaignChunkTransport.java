@@ -164,13 +164,23 @@ public class CampaignChunkTransport{
     }
 
     public synchronized void pruneExpired(long nowMs, long timeoutMs){
-        incoming.values().removeIf(tx -> nowMs - tx.lastActivityMs > timeoutMs);
+        Iterator<IncomingTransfer> it = incoming.values().iterator();
+        while(it.hasNext()){
+            if(nowMs - it.next().lastActivityMs > timeoutMs){
+                it.remove();
+            }
+        }
     }
 
     public synchronized void clearSender(String senderKey){
         if(senderKey == null) return;
         String prefix = senderKey + ":";
-        incoming.keySet().removeIf(k -> k.startsWith(prefix));
+        Iterator<String> it = incoming.keySet().iterator();
+        while(it.hasNext()){
+            if(it.next().startsWith(prefix)){
+                it.remove();
+            }
+        }
     }
 
     public synchronized void clear(){

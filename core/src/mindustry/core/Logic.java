@@ -83,8 +83,9 @@ public class Logic implements ApplicationListener{
 
                     state.getSector().planet.applyRules(state.rules);
 
-                    info.hasCore = state.rules.defaultTeam.cores().any()
-                        || !SectorTroopAirliftManager.get().shouldAllowCorelessBeachheadSurvival();
+                    info.hasCore = state.rules.defaultTeam.cores().any();
+                    info.hasFriendlyUnits = SectorTroopAirliftManager.hasLivingTroops(state.rules.defaultTeam);
+                    info.hasEnemyUnits = state.enemies > 0 || SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam);
 
                     state.rules.sector.saveInfo();
                 }
@@ -176,8 +177,23 @@ public class Logic implements ApplicationListener{
         });
 
         Events.on(BlockDestroyEvent.class, e -> {
-            if(e.tile.build instanceof CoreBuild core && core.team.isAI() && state.rules.coreDestroyClear){
-                Core.app.post(() -> core.team.data().timeDestroy(core.x, core.y, state.rules.enemyCoreBuildRadius));
+            if(e.tile.build instanceof CoreBuild core){
+                if(core.team.isAI() && state.rules.coreDestroyClear){
+                    Core.app.post(() -> core.team.data().timeDestroy(core.x, core.y, state.rules.enemyCoreBuildRadius));
+                }
+                if(state.isCampaign()){
+                    Team lostTeam = core.team;
+                    Core.app.post(() -> {
+                        if(!state.isCampaign() || state.gameOver || headless || ui == null || ui.hudfrag == null) return;
+                        if(lostTeam == state.rules.defaultTeam && state.rules.defaultTeam.cores().isEmpty()
+                            && SectorTroopAirliftManager.hasLivingTroops(state.rules.defaultTeam)){
+                            ui.hudfrag.showToast("[#ff9f43]核心已损毁，仍有存活兵员，区块进入交战区！");
+                        }else if(lostTeam == state.rules.waveTeam && state.rules.waveTeam.cores().isEmpty()
+                            && (state.enemies > 0 || SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam))){
+                            ui.hudfrag.showToast("[#ff9f43]敌方核心已摧毁，消灭残余敌军兵员以完成攻占！");
+                        }
+                    });
+                }
             }
         });
 
@@ -335,7 +351,7 @@ public class Logic implements ApplicationListener{
     private void checkGameState(){
         //campaign maps do not have a 'win' state!
         if(state.isCampaign()){
-            //gameover only when cores are dead (except active V3.9 coreless beachhead with living/pending troops)
+            //gameover only when BOTH friendly cores and all friendly troops are gone (and no pending beachhead drop)
             if(state.teams.playerCores().size == 0 && !state.gameOver
                 && !SectorTroopAirliftManager.get().shouldAllowCorelessBeachheadSurvival()){
                 state.gameOver = true;
@@ -348,18 +364,18 @@ public class Logic implements ApplicationListener{
                 state.rules.waves = false;
             }
 
-            //if there's a "win" wave and no enemies are present, win automatically
-            if(state.rules.waves && (state.enemies == 0 && state.rules.winWave > 0 && state.wave >= state.rules.winWave && !spawner.isSpawning()) ||
-                (state.rules.attackMode && !state.rules.waveTeam.isAlive())){
+            boolean enemyCoresDead = state.teams.cores(state.rules.waveTeam).isEmpty();
+            boolean enemyTroopsAlive = state.enemies > 0 || SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam);
+            boolean wavesFinished = state.rules.waves && state.rules.winWave > 0 && state.wave >= state.rules.winWave && !spawner.isSpawning() && !enemyTroopsAlive;
 
-                if(state.rules.sector.preset != null && state.rules.sector.preset.attackAfterWaves && !state.rules.attackMode){
-                    //activate attack mode to destroy cores after waves are done.
-                    state.rules.attackMode = true;
-                    state.rules.waves = false;
-                    Call.setRules(state.rules);
-                }else{
-                    Call.sectorCapture();
-                }
+            //capture only when BOTH enemy cores AND all enemy troops are eliminated; otherwise sector remains contested
+            if(wavesFinished && state.rules.sector.preset != null && state.rules.sector.preset.attackAfterWaves && !state.rules.attackMode){
+                //activate attack mode to destroy cores after waves are done.
+                state.rules.attackMode = true;
+                state.rules.waves = false;
+                Call.setRules(state.rules);
+            }else if((wavesFinished && enemyCoresDead) || (state.rules.attackMode && enemyCoresDead && !enemyTroopsAlive && !spawner.isSpawning())){
+                Call.sectorCapture();
             }
         }else{
             if(!state.rules.attackMode && state.teams.playerCores().size == 0 && !state.gameOver){
@@ -632,6 +648,7 @@ public class Logic implements ApplicationListener{
 
     /** @return whether the wave timer is paused due to enemies */
     public boolean isWaitingWave(){
-        return (state.rules.waitEnemies || (state.wave >= state.rules.winWave && state.rules.winWave > 0)) && state.enemies > 0;
+        boolean hasEnemies = state.enemies > 0 || (state.isCampaign() && SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam));
+        return (state.rules.waitEnemies || (state.wave >= state.rules.winWave && state.rules.winWave > 0)) && hasEnemies;
     }
 }

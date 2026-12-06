@@ -49,6 +49,17 @@ public class SectorTroopAirliftManager{
     private int uiRevision = 1;
     private boolean deferForegroundEntry = false;
 
+    /** Transient cache avoiding repeated full-map deep-water tile scans on the same loaded map. */
+    private transient @Nullable Tiles cachedDeepWaterTiles = null;
+    private transient byte cachedDeepWaterState = -1;
+    private transient int cachedDeepWaterSectorId = -1;
+    private transient String cachedDeepWaterPlanet = "";
+    /** Transient throttle avoiding 60fps live unit/formation scans from PlanetDialog.renderProjections(). */
+    private transient long lastLiveGarrisonCaptureMs = 0L;
+    private transient int lastLiveGarrisonSectorId = -1;
+    private transient String lastLiveGarrisonPlanet = "";
+    private transient final Seq<TacticalFormation> scratchFormations = new Seq<>();
+
     /** Transient recent broadcast alert for HUD banner (e.g., "编队迷失"). */
     private String recentAlertText = "";
     private float recentAlertSeconds = 0f;
@@ -70,12 +81,14 @@ public class SectorTroopAirliftManager{
         load();
 
         Events.on(WorldLoadEvent.class, e -> {
+            invalidateDeepWaterCache();
             if(!deferForegroundEntry && state != null && state.isCampaign() && state.hasSector()){
                 onSectorEnteredForeground(state.getSector());
             }
         });
 
         Events.on(SaveLoadEvent.class, e -> {
+            invalidateDeepWaterCache();
             if(!deferForegroundEntry && !e.isMap && state != null && state.isCampaign() && state.hasSector()){
                 onSectorEnteredForeground(state.getSector());
             }
@@ -86,7 +99,8 @@ public class SectorTroopAirliftManager{
                 if(state.hasSector()){
                     captureLiveSectorSnapshot(state.getSector());
                 }
-                saveIfDirty(true);
+                // Write into Core.settings in memory; Universe's SaveWriteEvent listener performs the single manualSave() flush.
+                saveIfDirty(false);
             }
         });
 
@@ -99,6 +113,13 @@ public class SectorTroopAirliftManager{
 
     public int getUiRevision(){
         return uiRevision;
+    }
+
+    private void invalidateDeepWaterCache(){
+        cachedDeepWaterTiles = null;
+        cachedDeepWaterState = -1;
+        cachedDeepWaterSectorId = -1;
+        cachedDeepWaterPlanet = "";
     }
 
     private void markChanged(){
@@ -334,10 +355,20 @@ public class SectorTroopAirliftManager{
             return new SectorGarrisonSnapshot(-1);
         }
         PlanetAirliftState ps = getPlanetState(sector.planet);
+        boolean existedBefore = ps.garrisons.containsKey(Integer.valueOf(sector.id));
         SectorGarrisonSnapshot snap = ps.getOrCreateGarrison(sector.id);
         if(!sector.isBeingPlayed() || state == null || state.rules == null || state.rules.defaultTeam == null){
             return snap;
         }
+
+        int prevShards = snap.shardCores;
+        int prevFoundations = snap.foundationCores;
+        int prevNuclei = snap.nucleusCores;
+        int prevUsedCp = snap.usedCp;
+        int prevLiving = snap.livingUnits;
+        int prevFormations = snap.formationCount;
+        boolean prevBeachhead = snap.beachheadActive;
+        byte prevDeepWater = snap.deepWaterState;
 
         Team team = state.rules.defaultTeam;
         Seq<CoreBuild> cores = team.cores();
@@ -358,7 +389,7 @@ public class SectorTroopAirliftManager{
         snap.nucleusCores = nuclei;
         snap.recomputeCap();
 
-        for(int i = 0; i < 6; i++) snap.tierCounts[i] = 0;
+        int[] newTierCounts = new int[6];
         int usedCp = 0;
         int living = 0;
         int combatUnits = 0;
@@ -367,7 +398,7 @@ public class SectorTroopAirliftManager{
                 if(u == null || !u.isValid() || u.dead || u.team != team) continue;
                 int tier = classifyUnitTier(u.type);
                 if(tier >= 0 && tier < 6){
-                    snap.tierCounts[tier]++;
+                    newTierCounts[tier]++;
                 }
                 int cp = TroopAirliftMath.commandPointsForTier(tier);
                 usedCp += cp;
@@ -375,12 +406,19 @@ public class SectorTroopAirliftManager{
                 if(tier >= 1) combatUnits++;
             }
         }
+        boolean tiersChanged = false;
+        for(int i = 0; i < 6; i++){
+            if(snap.tierCounts[i] != newTierCounts[i]){
+                snap.tierCounts[i] = newTierCounts[i];
+                tiersChanged = true;
+            }
+        }
         snap.usedCp = usedCp;
         snap.livingUnits = living;
 
-        Seq<TacticalFormation> forms = new Seq<>();
-        FormationManager.get().getTeamFormations(team, forms);
-        snap.formationCount = forms.size;
+        scratchFormations.clear();
+        FormationManager.get().getTeamFormations(team, scratchFormations);
+        snap.formationCount = scratchFormations.size;
 
         int totalCores = shards + foundations + nuclei;
         // Only maintain beachheadActive if this sector already entered beachhead state or has a pending beachhead drop.
@@ -394,30 +432,62 @@ public class SectorTroopAirliftManager{
         }
 
         if(world != null && world.tiles != null && !world.isGenerating()){
-            boolean foundDeep = false;
-            for(int x = 0; x < world.width() && !foundDeep; x++){
-                for(int y = 0; y < world.height(); y++){
-                    Tile tile = world.tile(x, y);
-                    if(tile != null && !tile.solid() && tile.floor().isLiquid && tile.floor().isDeep()){
-                        foundDeep = true;
-                        break;
+            if(cachedDeepWaterTiles != world.tiles
+                || cachedDeepWaterState < 0
+                || cachedDeepWaterSectorId != sector.id
+                || !sector.planet.name.equals(cachedDeepWaterPlanet)){
+                boolean foundDeep = false;
+                for(int x = 0; x < world.width() && !foundDeep; x++){
+                    for(int y = 0; y < world.height(); y++){
+                        Tile tile = world.tile(x, y);
+                        if(tile != null && !tile.solid() && tile.floor().isLiquid && tile.floor().isDeep()){
+                            foundDeep = true;
+                            break;
+                        }
                     }
                 }
+                cachedDeepWaterTiles = world.tiles;
+                cachedDeepWaterState = (byte)(foundDeep ? 1 : 0);
+                cachedDeepWaterSectorId = sector.id;
+                cachedDeepWaterPlanet = sector.planet.name;
             }
-            snap.deepWaterState = (byte)(foundDeep ? 1 : 0);
+            snap.deepWaterState = cachedDeepWaterState;
         }
 
-        markChanged();
+        lastLiveGarrisonCaptureMs = Time.millis();
+        lastLiveGarrisonSectorId = sector.id;
+        lastLiveGarrisonPlanet = sector.planet.name;
+
+        boolean changed = !existedBefore
+            || tiersChanged
+            || prevShards != snap.shardCores
+            || prevFoundations != snap.foundationCores
+            || prevNuclei != snap.nucleusCores
+            || prevUsedCp != snap.usedCp
+            || prevLiving != snap.livingUnits
+            || prevFormations != snap.formationCount
+            || prevBeachhead != snap.beachheadActive
+            || prevDeepWater != snap.deepWaterState;
+        if(changed){
+            markChanged();
+        }
         return snap;
     }
 
     /** Returns best-available garrison snapshot for PlanetDialog Airlift View (including pending arrivals). */
     public SectorGarrisonSnapshot getSectorGarrison(@Nullable Sector sector){
         if(sector == null || sector.planet == null) return new SectorGarrisonSnapshot(-1);
+        PlanetAirliftState ps = getPlanetState(sector.planet);
         if(sector.isBeingPlayed()){
+            SectorGarrisonSnapshot cached = ps.garrisons.get(Integer.valueOf(sector.id));
+            if(cached != null
+                && lastLiveGarrisonSectorId == sector.id
+                && sector.planet.name.equals(lastLiveGarrisonPlanet)
+                && Time.timeSinceMillis(lastLiveGarrisonCaptureMs) < 500L){
+                return cached;
+            }
             return captureLiveSectorSnapshot(sector);
         }
-        PlanetAirliftState ps = getPlanetState(sector.planet);
         SectorGarrisonSnapshot snap = ps.garrisons.get(Integer.valueOf(sector.id));
         if(snap != null){
             return snap;
@@ -465,20 +535,18 @@ public class SectorTroopAirliftManager{
     }
 
     /**
-     * Used by {@link mindustry.core.Logic} to prevent instant gameOver ONLY in an active V3.9 coreless
-     * beachhead sector while at least one friendly combat unit is alive or a beachhead arrival is pending.
-     * Regular captured sectors whose last core is destroyed still trigger GameOver normally.
+     * Used by {@link mindustry.core.Logic}, {@link PlayerComp}, and {@link InputHandler} to prevent
+     * sector loss while at least one friendly troop unit is alive (even with 0 cores) or a beachhead arrival is pending.
      */
     public boolean shouldAllowCorelessBeachheadSurvival(){
         if(state == null || !state.isCampaign() || !state.hasSector()) return false;
+        if(state.rules != null && state.rules.defaultTeam != null && hasLivingTroops(state.rules.defaultTeam)){
+            return true;
+        }
         Sector sec = state.getSector();
         if(sec == null || sec.planet == null) return false;
         PlanetAirliftState ps = getPlanetState(sec.planet);
-        if(ps.hasPendingBeachhead(sec.id)) return true;
-        SectorGarrisonSnapshot snap = ps.garrisons.get(Integer.valueOf(sec.id));
-        if(snap == null || !snap.beachheadActive) return false;
-        if(state.rules == null || state.rules.defaultTeam == null) return false;
-        return hasLivingCombatUnits(state.rules.defaultTeam);
+        return ps.hasPendingBeachhead(sec.id);
     }
 
     /**
@@ -566,20 +634,29 @@ public class SectorTroopAirliftManager{
         PlanetAirliftState ps = getPlanetState(planet);
         boolean changed = false;
 
-        // Keep coreless beachhead auto-possession healthy if player's current unit died while others survive.
+        // Keep coreless beachhead auto-possession healthy & flush pending foreground arrivals when playing.
         if(state != null && state.isCampaign() && state.isPlaying() && state.hasSector()){
             Sector active = state.getSector();
-            if(active != null && active.planet == planet && state.rules.defaultTeam.cores().isEmpty()){
-                if(player != null && (player.dead() || player.unit() == null || player.unit().dead)){
-                    autoPossessHighestTierFriendlyUnit();
+            if(active != null && active.planet == planet){
+                if(!ps.getPendingArrivals(active.id).isEmpty()){
+                    onSectorEnteredForeground(active);
+                }
+                if(state.rules.defaultTeam.cores().isEmpty()){
+                    if(player != null && (player.dead() || player.unit() == null || player.unit().dead)){
+                        autoPossessHighestTierFriendlyUnit();
+                    }
                 }
             }
         }
 
         for(int i = ps.activeMissions.size() - 1; i >= 0; i--){
             TroopAirliftMission m = ps.activeMissions.get(i);
+            int prevRemSec = Math.max(0, (int)Math.ceil(m.remainingSeconds()));
             m.elapsedSeconds += dtSeconds;
-            changed = true;
+            int nextRemSec = Math.max(0, (int)Math.ceil(m.remainingSeconds()));
+            if(nextRemSec != prevRemSec){
+                changed = true;
+            }
 
             // 1. Evaluate locked-route hop AA defense dynamically against current sector state
             int dueHop;
@@ -595,11 +672,15 @@ public class SectorTroopAirliftManager{
                         int shotDown = TroopAirliftMath.resolveHopAirDefense(m.units, threatTier);
                         if(m.livingUnitCount() <= 0){
                             wipedOut = true;
+                            changed = true;
                             ps.activeMissions.remove(i);
                             broadcastAlert("空投编队飞越 " + hopSec.name() + "（" + threatTier.displayName + "防空）时被全歼！");
                             break;
-                        }else if(shotDown > 0 && !headless && ui != null && ui.hudfrag != null){
-                            ui.hudfrag.showToast("空投编队途经 " + hopSec.name() + " 遭防空拦截，击落 " + shotDown + " 台");
+                        }else if(shotDown > 0){
+                            changed = true;
+                            if(!headless && ui != null && ui.hudfrag != null){
+                                ui.hudfrag.showToast("空投编队途经 " + hopSec.name() + " 遭防空拦截，击落 " + shotDown + " 台");
+                            }
                         }
                     }
                 }
@@ -609,12 +690,14 @@ public class SectorTroopAirliftManager{
             // 2. 60s arrival banner notification
             if(!m.arrivalBannerTriggered && m.shouldShowArrivalBanner()){
                 m.arrivalBannerTriggered = true;
+                changed = true;
             }
 
             // 3. Mission arrival
             if(m.elapsedSeconds >= m.totalDurationSeconds){
                 ps.activeMissions.remove(i);
                 handleMissionArrival(planet, ps, m);
+                changed = true;
             }
         }
 
@@ -695,14 +778,38 @@ public class SectorTroopAirliftManager{
         saveIfDirty(false);
     }
 
-    private boolean hasLivingCombatUnits(Team team){
+    /** @return true if {@code u} counts as a living combat/support troop unit (excludes core ships, missiles, and internal drones). */
+    public static boolean isTroopUnit(@Nullable Unit u){
+        if(u == null || !u.isValid() || u.dead || u.type == null) return false;
+        if(u.spawnedByCore || u.type.internal) return false;
+        return classifyUnitTier(u.type) >= 1;
+    }
+
+    /** @return true if {@code team} has at least one living troop unit on the active map. */
+    public static boolean hasLivingTroops(@Nullable Team team){
         if(Groups.unit == null || team == null) return false;
         for(Unit u : Groups.unit){
-            if(u != null && u.isValid() && !u.dead && u.team == team && classifyUnitTier(u.type) >= 1){
+            if(u != null && u.team == team && isTroopUnit(u)){
                 return true;
             }
         }
         return false;
+    }
+
+    /** @return number of living troop units belonging to {@code team} on the active map. */
+    public static int countLivingTroops(@Nullable Team team){
+        if(Groups.unit == null || team == null) return 0;
+        int count = 0;
+        for(Unit u : Groups.unit){
+            if(u != null && u.team == team && isTroopUnit(u)){
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private boolean hasLivingCombatUnits(Team team){
+        return hasLivingTroops(team);
     }
 
     /**
@@ -1021,7 +1128,7 @@ public class SectorTroopAirliftManager{
                 Core.camera.position.set(best.x, best.y);
             }
             if(!headless && ui != null && ui.hudfrag != null){
-                ui.hudfrag.showToast("已自动接管抢滩最高阶单位：" + best.type.localizedName + "（T" + bestTier + "）");
+                ui.hudfrag.showToast("已自动接管最高阶存活兵员：" + best.type.localizedName + "（T" + bestTier + "）");
             }
         }
         return true;
@@ -1053,6 +1160,45 @@ public class SectorTroopAirliftManager{
     public List<TroopAirliftMission> getActiveMissions(@Nullable Planet planet){
         if(planet == null) return Collections.<TroopAirliftMission>emptyList();
         return getPlanetState(planet).activeMissions;
+    }
+
+    /** Finds an active in-flight mission on {@code planet} by its unique missionId, or null if no longer active. */
+    public @Nullable TroopAirliftMission findActiveMission(@Nullable Planet planet, int missionId){
+        if(planet == null) return null;
+        PlanetAirliftState ps = getPlanetState(planet);
+        for(int i = 0; i < ps.activeMissions.size(); i++){
+            TroopAirliftMission m = ps.activeMissions.get(i);
+            if(m.missionId == missionId){
+                return m;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Permanently self-destructs an in-flight airlift formation on {@code planet}.
+     * Returns true if the mission existed and was destroyed.
+     */
+    public boolean selfDestructMission(@Nullable Planet planet, int missionId){
+        if(planet == null) return false;
+        if(net != null && net.isConnectedClient()) return false;
+        PlanetAirliftState ps = getPlanetState(planet);
+        for(int i = ps.activeMissions.size() - 1; i >= 0; i--){
+            TroopAirliftMission m = ps.activeMissions.get(i);
+            if(m.missionId == missionId){
+                int lostUnits = m.livingUnitCount();
+                String fromName = (m.originSectorId >= 0 && m.originSectorId < planet.sectors.size)
+                    ? planet.sectors.get(m.originSectorId).name() : ("#" + m.originSectorId);
+                String toName = (m.targetSectorId >= 0 && m.targetSectorId < planet.sectors.size)
+                    ? planet.sectors.get(m.targetSectorId).name() : ("#" + m.targetSectorId);
+                ps.activeMissions.remove(i);
+                markChanged();
+                save(true);
+                broadcastAlert("已自毁在途编队：" + fromName + " → " + toName + "（损失 " + lostUnits + " 台）");
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Returns active missions heading into or departing from {@code sector}. */

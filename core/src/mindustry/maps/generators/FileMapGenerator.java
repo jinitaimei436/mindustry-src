@@ -9,6 +9,7 @@ import mindustry.game.*;
 import mindustry.io.*;
 import mindustry.maps.*;
 import mindustry.type.*;
+import mindustry.ui.fragments.*;
 import mindustry.world.*;
 import mindustry.world.blocks.storage.*;
 import mindustry.world.blocks.storage.CoreBlock.*;
@@ -94,7 +95,7 @@ public class FileMapGenerator implements WorldGenerator{
         //TODO: unsure if indexer even works at this stage
         Block coreTypeToUse = state.rules.defaultTeam.cores().isEmpty() ? sector.planet.defaultCore : state.rules.defaultTeam.core().block;
 
-        boolean stripTutorial = preset == SectorPresets.groundZero;
+        boolean stripTutorial = !HintsFragment.isTutorialEnabled() && preset != null && preset.planet == Planets.serpulo;
 
         for(Tile tile : tiles){
             if(stripTutorial && (tile.block() == Blocks.worldProcessor || tile.block() == Blocks.worldCell || tile.block() == Blocks.worldMessage || tile.block() == Blocks.worldSwitch)){
@@ -147,6 +148,9 @@ public class FileMapGenerator implements WorldGenerator{
             state.markers.clear();
             state.rules.mission = null;
             state.rules.limitMapArea = false;
+            if(state.rules.waves){
+                state.rules.waveTimer = true;
+            }
         }
 
         if(!anyCores){

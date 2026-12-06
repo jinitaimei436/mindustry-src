@@ -110,7 +110,12 @@ public class CampaignPermissions{
     }
 
     public GuestOverride getOrCreateOverride(String uuid){
-        return overrides.computeIfAbsent(uuid, k -> new GuestOverride());
+        GuestOverride ov = overrides.get(uuid);
+        if(ov == null){
+            ov = new GuestOverride();
+            overrides.put(uuid, ov);
+        }
+        return ov;
     }
 
     public void clearOverride(String uuid){

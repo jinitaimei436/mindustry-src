@@ -270,7 +270,8 @@ public final class SectorConveyorMath{
         public void recordMovedItem(int itemId){
             if(itemId < 0) return;
             lastItemId = itemId;
-            windowCounts.merge(itemId, 1, Integer::sum);
+            Integer prev = windowCounts.get(itemId);
+            windowCounts.put(itemId, (prev != null ? prev : 0) + 1);
         }
 
         /** Records an item physically accepted onto a sender port so background settlement remembers its feed mix. */
@@ -502,9 +503,13 @@ public final class SectorConveyorMath{
             }
             SectorPortRecord rec = new SectorPortRecord(sectorId, portNumber, isSender, tier);
             ports.put(key, rec);
-            ArrayList<SectorPortRecord> bucket = portsBySector.computeIfAbsent(sectorId, k -> new ArrayList<>());
+            ArrayList<SectorPortRecord> bucket = portsBySector.get(sectorId);
+            if(bucket == null){
+                bucket = new ArrayList<>();
+                portsBySector.put(sectorId, bucket);
+            }
             bucket.add(rec);
-            bucket.sort((a, b) -> comparePorts(a, b));
+            Collections.sort(bucket, (a, b) -> comparePorts(a, b));
             return rec;
         }
 
@@ -786,7 +791,7 @@ public final class SectorConveyorMath{
             out.writeInt(STREAM_VERSION);
 
             List<SectorPortRecord> sortedPorts = new ArrayList<>(ports.values());
-            sortedPorts.sort((a, b) -> {
+            Collections.sort(sortedPorts, (a, b) -> {
                 int c = Integer.compare(a.sectorId, b.sectorId);
                 if(c != 0) return c;
                 if(a.isSender != b.isSender) return a.isSender ? -1 : 1;
@@ -822,7 +827,7 @@ public final class SectorConveyorMath{
             }
 
             List<SectorConveyorLink> sortedLinks = new ArrayList<>(linksBySender.values());
-            sortedLinks.sort((a, b) -> {
+            Collections.sort(sortedLinks, (a, b) -> {
                 int c = Integer.compare(a.senderSectorId, b.senderSectorId);
                 return c != 0 ? c : Integer.compare(a.senderPortNumber, b.senderPortNumber);
             });

@@ -181,6 +181,10 @@ public class TroopLaunchPad extends Block{
         public float bayAnimProgress = 0f;
         public float launchAnimTicks = 0f;
         private float summonRepathTimer = 0f;
+        private transient int cachedReqCp = Integer.MIN_VALUE;
+        private transient int cachedReqHops = Integer.MIN_VALUE;
+        private transient LaunchMode cachedReqMode = null;
+        private transient LinkedHashMap<String, Integer> cachedReqItems = null;
 
         public PadTier padTier(){
             return padTier;
@@ -216,7 +220,17 @@ public class TroopLaunchPad extends Block{
         public LinkedHashMap<String, Integer> currentRequiredItems(){
             int cp = boardedCp();
             int effectiveCp = (cp <= 0 && !padTier.fixedLaunchCost) ? 0 : cp;
-            return TroopAirliftMath.computeLaunchCost(padTier, effectiveCp, lockedHops(), launchMode);
+            int hops = lockedHops();
+            LaunchMode mode = launchMode;
+            if(cachedReqItems != null && cachedReqCp == effectiveCp && cachedReqHops == hops && cachedReqMode == mode){
+                return cachedReqItems;
+            }
+            LinkedHashMap<String, Integer> computed = TroopAirliftMath.computeLaunchCost(padTier, effectiveCp, hops, mode);
+            cachedReqCp = effectiveCp;
+            cachedReqHops = hops;
+            cachedReqMode = mode;
+            cachedReqItems = computed;
+            return computed;
         }
 
         /** Checks whether conveyor-supplied internal items satisfy all required launch materials. */
@@ -270,7 +284,6 @@ public class TroopLaunchPad extends Block{
         @Override
         public boolean acceptItem(Building source, Item item){
             if(item == null || !padTier.acceptsItemName(item.name)) return false;
-            int max = getMaximumAccepted(item);
             if(hasLockedRoute()){
                 LinkedHashMap<String, Integer> req = currentRequiredItems();
                 Integer need = req.get(item.name);
@@ -278,7 +291,7 @@ public class TroopLaunchPad extends Block{
                     return items.get(item) < need.intValue();
                 }
             }
-            return items.get(item) < max;
+            return items.get(item) < itemCapacity;
         }
 
         @Override
@@ -518,7 +531,15 @@ public class TroopLaunchPad extends Block{
                 return false;
             }
 
-            // Deduct conveyor-supplied materials
+            TroopAirliftMission mission = SectorTroopAirliftManager.get().dispatchMission(
+                origin, target, padTier, launchMode, routeMode, lockedRoute, boardedUnits
+            );
+            if(mission == null){
+                if(!headless && ui != null) ui.showInfoFade("调兵发射失败，请重新核对航线与载荷");
+                return false;
+            }
+
+            // Deduct conveyor-supplied materials only after mission dispatch succeeds
             LinkedHashMap<String, Integer> req = currentRequiredItems();
             for(Map.Entry<String, Integer> e : req.entrySet()){
                 int need = e.getValue().intValue();
@@ -527,14 +548,6 @@ public class TroopLaunchPad extends Block{
                 if(item != null){
                     items.remove(item, need);
                 }
-            }
-
-            TroopAirliftMission mission = SectorTroopAirliftManager.get().dispatchMission(
-                origin, target, padTier, launchMode, routeMode, lockedRoute, boardedUnits
-            );
-            if(mission == null){
-                if(!headless && ui != null) ui.showInfoFade("调兵发射失败，请重新核对航线与载荷");
-                return false;
             }
 
             boardedUnits.clear();

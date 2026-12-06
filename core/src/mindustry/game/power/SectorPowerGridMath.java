@@ -256,7 +256,12 @@ public final class SectorPowerGridMath{
         }
 
         public SectorPowerNode getOrCreateNode(int sectorId){
-            return nodes.computeIfAbsent(sectorId, SectorPowerNode::new);
+            SectorPowerNode node = nodes.get(sectorId);
+            if(node == null){
+                node = new SectorPowerNode(sectorId);
+                nodes.put(sectorId, node);
+            }
+            return node;
         }
 
         public SectorPowerNode getNode(int sectorId){
@@ -340,8 +345,18 @@ public final class SectorPowerGridMath{
         private void addLinkInternal(int a, int b){
             SectorLink link = new SectorLink(a, b);
             edges.put(link.packedKey(), link);
-            adjacency.computeIfAbsent(a, k -> new HashSet<>()).add(b);
-            adjacency.computeIfAbsent(b, k -> new HashSet<>()).add(a);
+            Set<Integer> adjA = adjacency.get(a);
+            if(adjA == null){
+                adjA = new HashSet<>();
+                adjacency.put(a, adjA);
+            }
+            adjA.add(b);
+            Set<Integer> adjB = adjacency.get(b);
+            if(adjB == null){
+                adjB = new HashSet<>();
+                adjacency.put(b, adjB);
+            }
+            adjB.add(a);
             invalidateTopology();
         }
 
@@ -716,7 +731,7 @@ public final class SectorPowerGridMath{
                     activeNodes.add(n);
                 }
             }
-            activeNodes.sort((a, b) -> Integer.compare(a.sectorId, b.sectorId));
+            Collections.sort(activeNodes, (a, b) -> Integer.compare(a.sectorId, b.sectorId));
 
             out.writeInt(activeNodes.size());
             for(SectorPowerNode n : activeNodes){
@@ -728,7 +743,7 @@ public final class SectorPowerGridMath{
             }
 
             List<SectorLink> sortedLinks = new ArrayList<>(edges.values());
-            sortedLinks.sort((l1, l2) -> {
+            Collections.sort(sortedLinks, (l1, l2) -> {
                 int c = Integer.compare(l1.a, l2.a);
                 return c != 0 ? c : Integer.compare(l1.b, l2.b);
             });

@@ -24,6 +24,7 @@ import mindustry.io.*;
 import mindustry.io.SaveIO.*;
 import mindustry.net.*;
 import mindustry.type.*;
+import mindustry.ui.fragments.*;
 import mindustry.world.*;
 
 import java.io.*;
@@ -60,6 +61,7 @@ public class MultiSectorCoordinator{
     private static final byte CTRL_TECH_UNLOCKED = 5;
     private static final byte CTRL_SECTOR_ABANDONED = 6;
     private static final byte CTRL_INFO_TOAST = 7;
+    private static final byte CTRL_TUTORIAL_SETTING = 8;
 
     private static final long LEASE_TIMEOUT_MS = 45_000L;
     private static final long HANDOFF_TIMEOUT_MS = 8_000L;
@@ -160,6 +162,7 @@ public class MultiSectorCoordinator{
         if(net != null){
             net.setDetachedLocalSim(false);
         }
+        HintsFragment.setHostTutorialOverride(null);
     }
 
     public boolean hasSyncedBase(@Nullable Sector sector){
@@ -171,14 +174,23 @@ public class MultiSectorCoordinator{
 
     public boolean isSyncedCaptured(@Nullable Sector sector){
         if(sector == null || sector.planet == null) return false;
-        if(sector.isBeingPlayed()) return !state.rules.waves && !state.rules.attackMode;
+        if(sector.isBeingPlayed()){
+            return !state.rules.waves && !state.rules.attackMode
+                && state.teams.cores(state.rules.waveTeam).isEmpty()
+                && state.enemies == 0
+                && !SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam)
+                && (state.teams.playerCores().size > 0 || SectorTroopAirliftManager.hasLivingTroops(state.rules.defaultTeam));
+        }
         RemoteSectorSummary sum = remoteSectorSummaries.get(SectorOccupancy.sectorKey(sector.planet.name, sector.id));
         return sum != null && sum.captured;
     }
 
     public boolean isSyncedAttacked(@Nullable Sector sector){
         if(sector == null || sector.planet == null) return false;
-        if(sector.isBeingPlayed()) return state.rules.waves || state.rules.attackMode;
+        if(sector.isBeingPlayed()){
+            return state.rules.waves || state.rules.attackMode
+                || state.enemies > 0 || SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam);
+        }
         RemoteSectorSummary sum = remoteSectorSummaries.get(SectorOccupancy.sectorKey(sector.planet.name, sector.id));
         return sum != null && sum.attacked;
     }
@@ -238,11 +250,23 @@ public class MultiSectorCoordinator{
 
     public void onHostStarted(){
         init();
+        HintsFragment.setHostTutorialOverride(null);
         occupancy.clear();
         strategyBridge.clear();
         guestConnections.clear();
         guestPlayers.clear();
         updateHostPresence();
+    }
+
+    /** Broadcasts the host's authoritative campaign tutorial setting to all connected clients. */
+    public void broadcastTutorialSetting(){
+        if(net == null || !net.server()) return;
+        boolean enabled = HintsFragment.isLocalTutorialEnabled();
+        for(NetConnection con : net.getConnections()){
+            if(con != null && con.isConnected()){
+                sendHostControl(con, CTRL_TUTORIAL_SETTING, out -> out.writeBoolean(enabled));
+            }
+        }
     }
 
     public void updateHostPresence(){
@@ -263,6 +287,10 @@ public class MultiSectorCoordinator{
         guest.con.sectorMode = ClientSectorMode.CO_LOCATED;
         guestConnections.put(guest.uuid(), guest.con);
         guestPlayers.put(guest.uuid(), guest);
+
+        // Always sync host-authoritative campaign tutorial preference immediately on join.
+        boolean hostTutorialEnabled = HintsFragment.isLocalTutorialEnabled();
+        sendHostControl(guest.con, CTRL_TUTORIAL_SETTING, out -> out.writeBoolean(hostTutorialEnabled));
 
         if(state.isCampaign() && state.hasSector()){
             Sector sec = state.getSector();
@@ -1143,6 +1171,10 @@ public class MultiSectorCoordinator{
                     int sectorId = in.readInt();
                     remoteSectorSummaries.remove(SectorOccupancy.sectorKey(planetName, sectorId));
                 }
+                case CTRL_TUTORIAL_SETTING -> {
+                    boolean hostTutorialEnabled = in.readBoolean();
+                    HintsFragment.setHostTutorialOverride(hostTutorialEnabled);
+                }
                 default -> {}
             }
         }
@@ -1296,7 +1328,7 @@ public class MultiSectorCoordinator{
                 out.writeUTF(planet.name);
                 Seq<Sector> notable = new Seq<>();
                 for(Sector sec : planet.sectors){
-                    if(sec.hasBase() || sec.isCaptured() || sec.isAttacked()){
+                    if(sec.hasBase() || sec.hasFriendlyTroops() || sec.isCaptured() || sec.isAttacked()){
                         notable.add(sec);
                     }
                 }

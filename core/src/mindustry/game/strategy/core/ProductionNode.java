@@ -46,14 +46,16 @@ public class ProductionNode{
 
     public ProductionNode addInput(String itemName, float perSec){
         if(perSec > 0f){
-            inputsPerSec.put(itemName, inputsPerSec.getOrDefault(itemName, 0f) + perSec);
+            Float prev = inputsPerSec.get(itemName);
+            inputsPerSec.put(itemName, (prev != null ? prev : 0f) + perSec);
         }
         return this;
     }
 
     public ProductionNode addOutput(String itemName, float perSec){
         if(perSec > 0f){
-            outputsPerSec.put(itemName, outputsPerSec.getOrDefault(itemName, 0f) + perSec);
+            Float prev = outputsPerSec.get(itemName);
+            outputsPerSec.put(itemName, (prev != null ? prev : 0f) + perSec);
         }
         return this;
     }

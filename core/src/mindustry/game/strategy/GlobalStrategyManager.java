@@ -118,11 +118,13 @@ public class GlobalStrategyManager{
     }
 
     public StrategySimulationEngine getEngine(Planet planet){
-        return engines.computeIfAbsent(planet.name, k -> {
-            StrategySimulationEngine e = new StrategySimulationEngine(policy);
-            e.setAIController(aiController);
-            return e;
-        });
+        StrategySimulationEngine engine = engines.get(planet.name);
+        if(engine == null){
+            engine = new StrategySimulationEngine(policy);
+            engine.setAIController(aiController);
+            engines.put(planet.name, engine);
+        }
+        return engine;
     }
 
     /**
@@ -133,8 +135,11 @@ public class GlobalStrategyManager{
         if(planet == null || dtSeconds <= 0f) return;
 
         StrategySimulationEngine engine = getEngine(planet);
-        HashMap<Integer, HashMap<String, Integer>> planetLastSynced =
-            lastSyncedStorage.computeIfAbsent(planet.name, k -> new HashMap<>());
+        HashMap<Integer, HashMap<String, Integer>> planetLastSynced = lastSyncedStorage.get(planet.name);
+        if(planetLastSynced == null){
+            planetLastSynced = new HashMap<>();
+            lastSyncedStorage.put(planet.name, planetLastSynced);
+        }
         boolean legacyPads = planet.campaignRules.legacyLaunchPads;
         RemoteSectorBridge remoteBridge = MultiSectorCoordinator.get().strategyBridge;
         long nowMs = Time.millis();
@@ -203,9 +208,13 @@ public class GlobalStrategyManager{
                 HashMap<String, Integer> prevSynced = planetLastSynced.get(sector.id);
                 for(Item item : content.items()){
                     int actual = sector.info.items.get(item);
-                    int expected = prevSynced != null
-                        ? prevSynced.getOrDefault(item.name, 0)
-                        : Math.max(0, Math.min(profile.storageCapacity, Math.round(profile.getStored(item.name))));
+                    int expected;
+                    if(prevSynced != null){
+                        Integer prevVal = prevSynced.get(item.name);
+                        expected = prevVal != null ? prevVal : 0;
+                    }else{
+                        expected = Math.max(0, Math.min(profile.storageCapacity, Math.round(profile.getStored(item.name))));
+                    }
                     int externalDelta = actual - expected;
                     if(externalDelta != 0){
                         profile.addStored(item.name, externalDelta);
@@ -232,7 +241,8 @@ public class GlobalStrategyManager{
                     }
                 }else{
                     // Default to 0f so sectors without LaunchPads never receive phantom export capacity
-                    float cap = profile.exportCapacities.getOrDefault("*", 0f);
+                    Float capObj = profile.exportCapacities.get("*");
+                    float cap = capObj != null ? capObj : 0f;
                     if(cap > 1e-4f){
                         engine.addRoute(new LogisticsRoute(sector.id, destSector.id, "*", cap));
                     }
@@ -284,7 +294,11 @@ public class GlobalStrategyManager{
             }
 
             // Update core items from float accumulator and snapshot pushed integers
-            HashMap<String, Integer> syncedMap = planetLastSynced.computeIfAbsent(sector.id, k -> new HashMap<>());
+            HashMap<String, Integer> syncedMap = planetLastSynced.get(sector.id);
+            if(syncedMap == null){
+                syncedMap = new HashMap<>();
+                planetLastSynced.put(sector.id, syncedMap);
+            }
             syncedMap.clear();
             boolean inventoryChanged = false;
             for(Item item : content.items()){
@@ -329,9 +343,10 @@ public class GlobalStrategyManager{
                 if(landingBuild.config != null){
                     float cycleTicks = Math.max(1f, pad.cooldownTime + pad.arrivalDuration);
                     float demand = (60f / cycleTicks) * pad.itemCapacity;
+                    Float prevDemand = profile.importDemands.get(landingBuild.config.name);
                     profile.importDemands.put(
                         landingBuild.config.name,
-                        profile.importDemands.getOrDefault(landingBuild.config.name, 0f) + demand
+                        (prevDemand != null ? prevDemand : 0f) + demand
                     );
                 }
             }

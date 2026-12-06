@@ -112,10 +112,9 @@ public abstract class SaveVersion extends SaveFileReader{
     }
 
     public void writeMeta(DataOutput stream, StringMap tags) throws IOException{
-        //prepare campaign data for writing
+        //prepare campaign data for writing (prepare() already calls sector.saveInfo())
         if(state.isCampaign()){
             state.rules.sector.info.prepare(state.rules.sector);
-            state.rules.sector.saveInfo();
         }
 
         //flush tech node progress

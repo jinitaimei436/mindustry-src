@@ -64,7 +64,8 @@ public class SectorConveyorManager{
 
         Events.on(SaveWriteEvent.class, e -> {
             if(state != null && state.isCampaign()){
-                saveIfDirty(true);
+                // Write into Core.settings in memory; Universe's SaveWriteEvent listener performs the single manualSave() flush.
+                saveIfDirty(false);
             }
         });
 
@@ -201,6 +202,29 @@ public class SectorConveyorManager{
                     }
                 }
             }
+        }else if(Groups.build != null && Groups.build.size() > 0){
+            // During WorldLoadEvent before BlockIndexer populates teamBuilds, SectorConveyorPort (update=true) is already in Groups.build.
+            for(Building b : Groups.build){
+                if(b instanceof SectorConveyorPortBuild build && build.team == defaultTeam && build.isValid()
+                    && build.block instanceof SectorConveyorPort blk){
+                    if(build.portNumber <= 0){
+                        int assigned = topo.allocatePortNumber(sec.id, blk.isSender);
+                        if(assigned > 0){
+                            build.portNumber = assigned;
+                            changed = true;
+                        }
+                    }
+                    if(build.portNumber > 0){
+                        boolean existed = topo.getPort(sec.id, blk.isSender, build.portNumber) != null;
+                        SectorPortRecord rec = topo.registerPort(sec.id, build.portNumber, blk.isSender, blk.portTier);
+                        if(rec != null){
+                            liveKeys.add(SectorConveyorMath.packPortKey(sec.id, blk.isSender, build.portNumber));
+                            build.syncItemModuleFromRecord(rec);
+                            if(!existed) changed = true;
+                        }
+                    }
+                }
+            }
         }else{
             for(Tile tile : world.tiles){
                 if(tile != null && tile.build instanceof SectorConveyorPortBuild build
@@ -254,7 +278,7 @@ public class SectorConveyorManager{
                 }
             }
         }
-        out.sort((a, b) -> {
+        Collections.sort(out, (a, b) -> {
             int c = Integer.compare(a.sectorId, b.sectorId);
             return c != 0 ? c : Integer.compare(a.portNumber, b.portNumber);
         });

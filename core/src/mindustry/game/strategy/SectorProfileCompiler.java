@@ -69,7 +69,7 @@ public class SectorProfileCompiler{
                         node.addOutput(item.name, rate);
                         node.powerConsumePerSec += powerUsePerSec;
                         node.measuredEfficiency = blendEfficiency(node.measuredEfficiency, eff, node.count);
-                        compiledRawOutputs.put(item.name, compiledRawOutputs.getOrDefault(item.name, 0f) + rate * eff);
+                        addFloat(compiledRawOutputs, item.name, rate * eff);
                     }
                 }else if(build instanceof BeamDrill.BeamDrillBuild beamBuild && block instanceof BeamDrill beam){
                     Item item = beamBuild.lastItem;
@@ -83,7 +83,7 @@ public class SectorProfileCompiler{
                         node.addOutput(item.name, rate);
                         node.powerConsumePerSec += powerUsePerSec;
                         node.measuredEfficiency = blendEfficiency(node.measuredEfficiency, eff, node.count);
-                        compiledRawOutputs.put(item.name, compiledRawOutputs.getOrDefault(item.name, 0f) + rate * eff);
+                        addFloat(compiledRawOutputs, item.name, rate * eff);
                     }
                 }else if(build instanceof GenericCrafter.GenericCrafterBuild && block instanceof GenericCrafter crafter){
                     // Preserve >100% attribute/heat efficiency boosts in cyclesPerSec while keeping measuredEfficiency in [0, 1]
@@ -99,12 +99,12 @@ public class SectorProfileCompiler{
                         for(ItemStack out : crafter.outputItems){
                             float rate = out.amount * cyclesPerSec;
                             node.addOutput(out.item.name, rate);
-                            compiledRawOutputs.put(out.item.name, compiledRawOutputs.getOrDefault(out.item.name, 0f) + rate * eff);
+                            addFloat(compiledRawOutputs, out.item.name, rate * eff);
                         }
                     }else if(crafter.outputItem != null){
                         float rate = crafter.outputItem.amount * cyclesPerSec;
                         node.addOutput(crafter.outputItem.item.name, rate);
-                        compiledRawOutputs.put(crafter.outputItem.item.name, compiledRawOutputs.getOrDefault(crafter.outputItem.item.name, 0f) + rate * eff);
+                        addFloat(compiledRawOutputs, crafter.outputItem.item.name, rate * eff);
                     }
 
                     addItemConsumers(node, block, cyclesPerSec);
@@ -154,10 +154,7 @@ public class SectorProfileCompiler{
                     if(landingBuild.config != null){
                         float cycleTicks = Math.max(1f, pad.cooldownTime + pad.arrivalDuration);
                         float demand = (60f / cycleTicks) * pad.itemCapacity;
-                        profile.importDemands.put(
-                            landingBuild.config.name,
-                            profile.importDemands.getOrDefault(landingBuild.config.name, 0f) + demand
-                        );
+                        addFloat(profile.importDemands, landingBuild.config.name, demand);
                     }
                 }
             }
@@ -177,7 +174,8 @@ public class SectorProfileCompiler{
             if(stat == null || stat.mean <= 0.01f) continue;
             SectorInfo.ExportStat impStat = info.imports.get(item);
             float importedMean = impStat != null ? Math.max(0f, impStat.mean) : 0f;
-            float modeled = compiledRawOutputs.getOrDefault(item.name, 0f);
+            Float modeledObj = compiledRawOutputs.get(item.name);
+            float modeled = modeledObj != null ? modeledObj : 0f;
             float residual = stat.mean - importedMean - modeled;
             if(residual > 0.05f){
                 fallback.addOutput(item.name, residual);
@@ -197,12 +195,19 @@ public class SectorProfileCompiler{
         return profile;
     }
 
+    private static void addFloat(HashMap<String, Float> map, String key, float delta){
+        Float prev = map.get(key);
+        map.put(key, (prev != null ? prev : 0f) + delta);
+    }
+
     private static ProductionNode getOrCreateNode(HashMap<String, ProductionNode> map, String key, String blockName){
-        return map.computeIfAbsent(key, k -> {
-            ProductionNode n = new ProductionNode(blockName);
-            n.count = 0;
-            return n;
-        });
+        ProductionNode node = map.get(key);
+        if(node == null){
+            node = new ProductionNode(blockName);
+            node.count = 0;
+            map.put(key, node);
+        }
+        return node;
     }
 
     private static Item resolveFilterFuel(ConsumeItemFilter filter, Building build, SectorInfo info, boolean currentlyRunning){

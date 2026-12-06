@@ -19,7 +19,13 @@ public class DefaultLogisticsPolicy implements LogisticsPolicy{
         TreeMap<Integer, ArrayList<Integer>> tiers = new TreeMap<>(Collections.reverseOrder());
         for(int i = 0; i < n; i++){
             if(routeDemands[i] > 1e-5f && routes.get(i).maxItemsPerSec > 1e-5f){
-                tiers.computeIfAbsent(routes.get(i).priority, k -> new ArrayList<>()).add(i);
+                Integer prio = routes.get(i).priority;
+                ArrayList<Integer> list = tiers.get(prio);
+                if(list == null){
+                    list = new ArrayList<>();
+                    tiers.put(prio, list);
+                }
+                list.add(i);
             }
         }
 

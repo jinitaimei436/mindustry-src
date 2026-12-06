@@ -32,6 +32,7 @@ import mindustry.maps.*;
 import mindustry.net.*;
 import mindustry.type.*;
 import mindustry.ui.dialogs.*;
+import mindustry.ui.fragments.*;
 import mindustry.world.*;
 import mindustry.world.blocks.power.*;
 import mindustry.world.blocks.storage.CoreBlock.*;
@@ -465,8 +466,9 @@ public class Control implements ApplicationListener, Loadable{
 
             boolean clearSave = sector.planet.clearSectorOnLose || sector.planet.campaignRules.clearSectorOnLose;
             boolean beachheadEntry = SectorTroopAirliftManager.get().isEnteringCorelessBeachhead(sector);
+            boolean corelessTroopsEntry = !sector.info.hasCore && sector.info.hasFriendlyUnits;
 
-            if(slot != null && !clearSectors && (!clearSave || sector.info.hasCore || beachheadEntry)){
+            if(slot != null && !clearSectors && (!clearSave || sector.info.hasCore || beachheadEntry || corelessTroopsEntry)){
 
                 try{
                     boolean hadNoCore = !sector.info.hasCore;
@@ -477,7 +479,7 @@ public class Control implements ApplicationListener, Loadable{
                     state.rules.sector = sector;
                     state.rules.cloudColor = sector.planet.landCloudColor;
 
-                    if(sector.preset == SectorPresets.groundZero){
+                    if(!HintsFragment.isTutorialEnabled() && sector.preset != null && sector.preset.planet == Planets.serpulo){
                         for(Tile tile : world.tiles){
                             if(tile.block() == Blocks.worldProcessor || tile.block() == Blocks.worldCell || tile.block() == Blocks.worldMessage || tile.block() == Blocks.worldSwitch){
                                 tile.remove();
@@ -492,9 +494,9 @@ public class Control implements ApplicationListener, Loadable{
                         }
                     }
 
-                    //if there is no base, simulate a new game and place the right loadout at the spawn position
-                    //(skip reset when entering an active V3.9 coreless beachhead sector)
-                    if(!beachheadEntry && (state.rules.defaultTeam.cores().isEmpty() || hadNoCore)){
+                    boolean hasSurvivingFriendlyTroops = SectorTroopAirliftManager.hasLivingTroops(state.rules.defaultTeam);
+                    //if there is no base AND no surviving friendly troops (and not an active beachhead), simulate a lost sector
+                    if(!beachheadEntry && !hasSurvivingFriendlyTroops && (state.rules.defaultTeam.cores().isEmpty() || hadNoCore)){
 
                         //don't carry over the spawn position and plans if the sector preset name or map size changed
                         if(clearSave || sector.info.spawnPosition == 0 || !sector.info.sectorDataMatches(sector)){
@@ -582,7 +584,7 @@ public class Control implements ApplicationListener, Loadable{
                         Events.fire(new RulesLoadEvent(state.rules, true));
                         state.set(State.playing);
                         reloader.end();
-                        if(beachheadEntry){
+                        if(beachheadEntry || state.rules.defaultTeam.cores().isEmpty()){
                             SectorTroopAirliftManager.get().onSectorEnteredForeground(sector);
                         }
                         if(net.server()){

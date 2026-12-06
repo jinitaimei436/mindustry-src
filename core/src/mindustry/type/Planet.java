@@ -43,6 +43,10 @@ public class Planet extends UnlockableContent{
     public @Nullable GenericMesh cloudMesh;
     /** Mesh used for rendering planet grid outlines. Null on server or if {@link #grid} is null. */
     public @Nullable Mesh gridMesh;
+    /** Guards coalescing of asynchronous planet mesh reloads. */
+    private transient final Object meshReloadLock = new Object();
+    private transient boolean meshReloadInFlight = false;
+    private transient boolean meshReloadPending = false;
     /** Position in global coordinates. Will be 0,0,0 until the Universe updates it. */
     public Vec3 position = new Vec3();
     /** Grid used for the sectors on the planet. Null if this planet can't be landed on. */
@@ -420,16 +424,49 @@ public class Planet extends UnlockableContent{
     public void reloadMeshAsync(){
         if(headless) return;
 
-        mainExecutor.submit(() -> {
-            var newMesh = meshLoader.get();
+        synchronized(meshReloadLock){
+            if(meshReloadInFlight){
+                meshReloadPending = true;
+                return;
+            }
+            meshReloadInFlight = true;
+        }
+        submitReloadMeshAsync();
+    }
 
-            Core.app.post(() -> {
-                if(mesh != null){
-                    mesh.dispose();
+    private void submitReloadMeshAsync(){
+        try{
+            mainExecutor.submit(() -> {
+                try{
+                    var newMesh = meshLoader.get();
+
+                    Core.app.post(() -> {
+                        if(mesh != null){
+                            mesh.dispose();
+                        }
+                        mesh = newMesh;
+                    });
+                }finally{
+                    boolean runAgain;
+                    synchronized(meshReloadLock){
+                        runAgain = meshReloadPending;
+                        meshReloadPending = false;
+                        if(!runAgain){
+                            meshReloadInFlight = false;
+                        }
+                    }
+                    if(runAgain){
+                        submitReloadMeshAsync();
+                    }
                 }
-                mesh = newMesh;
             });
-        });
+        }catch(Throwable t){
+            synchronized(meshReloadLock){
+                meshReloadInFlight = false;
+                meshReloadPending = false;
+            }
+            throw t;
+        }
     }
 
     @Override

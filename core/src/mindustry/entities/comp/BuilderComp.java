@@ -198,9 +198,11 @@ abstract class BuilderComp implements Posc, Statusc, Teamc, Rotc{
                 continue;
             }
 
+            boolean justInitialized = false;
             if(tile.build instanceof ConstructBuild && !current.initialized){
                 Events.fire(new BuildSelectEvent(tile, team, self(), current.breaking));
                 current.initialized = true;
+                justInitialized = true;
             }
 
             //if there is no core to build with or no build entity, stop building!
@@ -211,13 +213,23 @@ abstract class BuilderComp implements Posc, Statusc, Teamc, Rotc{
             float bs = 1f / entity.buildCost * type.buildSpeed * buildSpeedMultiplier * state.rules.buildSpeed(team);
 
             //otherwise, update it.
+            int subTick = Math.max(0, count - 1);
+            boolean attempted = false;
             if(current.breaking){
-                entity.deconstruct(self(), core, bs);
+                entity.deconstructSubTick(self(), core, bs, subTick);
+                attempted = true;
             }else if(allowBuildCurrent){ //only allow building unlocked blocks
-                entity.construct(self(), core, bs, current.config);
+                entity.constructSubTick(self(), core, bs, current.config, subTick);
+                attempted = true;
             }
 
-            current.stuck = Mathf.equal(current.progress, entity.progress);
+            if(!attempted || infinite){
+                current.stuck = Mathf.equal(current.progress, entity.progress);
+            }else if(justInitialized || !entity.hasSettledFrame){
+                current.stuck = false;
+            }else{
+                current.stuck = entity.lastFrameProgressDelta <= 0f && Mathf.equal(current.progress, entity.progress);
+            }
             current.progress = entity.progress;
         }
     }

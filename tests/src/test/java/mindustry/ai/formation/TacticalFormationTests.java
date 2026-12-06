@@ -17,7 +17,7 @@ public class TacticalFormationTests{
 
     @Test
     void versionForkTagIsV21(){
-        assertEquals("v4", Version.forkVersion);
+        assertEquals("v4.2", Version.forkVersion);
     }
 
     @Test

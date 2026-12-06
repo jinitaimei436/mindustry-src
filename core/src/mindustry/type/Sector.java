@@ -13,6 +13,7 @@ import mindustry.content.*;
 import mindustry.game.Saves.*;
 import mindustry.game.*;
 import mindustry.game.coop.*;
+import mindustry.game.troops.*;
 import mindustry.gen.*;
 import mindustry.graphics.g3d.PlanetGrid.*;
 import mindustry.ui.*;
@@ -88,7 +89,7 @@ public class Sector{
     /** @return whether this sector can be landed on at all.
      * Only sectors adjacent to non-wave sectors can be landed on. */
     public boolean unlocked(){
-        return hasBase() || (preset != null && preset.alwaysUnlocked);
+        return hasBase() || hasFriendlyTroops() || (preset != null && preset.alwaysUnlocked);
     }
 
     public boolean allowLaunchSchematics(){
@@ -127,12 +128,41 @@ public class Sector{
         return preset != null && preset.shieldSectors.size > 0 && !isCaptured() && preset.shieldSectors.contains(s -> !s.isCaptured());
     }
 
+    /** @return whether the player currently has living combat troops in this sector. */
+    public boolean hasFriendlyTroops(){
+        if(isBeingPlayed()){
+            return SectorTroopAirliftManager.hasLivingTroops(state.rules.defaultTeam);
+        }
+        return save != null && info.hasFriendlyUnits && !(Vars.state.isGame() && Vars.state.rules.sector == this && state.gameOver);
+    }
+
+    /** @return whether enemy combat troops are currently alive in this sector. */
+    public boolean hasEnemyTroops(){
+        if(isBeingPlayed()){
+            return state.enemies > 0 || SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam);
+        }
+        return save != null && info.hasEnemyUnits;
+    }
+
+    /** @return whether the player still holds presence in this sector (core OR surviving troops OR beachhead). */
+    public boolean hasFriendlyPresence(){
+        return hasBase() || hasFriendlyTroops() || SectorTroopAirliftManager.get().hasFriendlyBeachhead(this);
+    }
+
+    /** @return whether this sector is an active contested zone (交战区). */
+    public boolean isContested(){
+        return isAttacked();
+    }
+
     public boolean isAttacked(){
-        if(isBeingPlayed()) return state.rules.waves || state.rules.attackMode;
+        if(isBeingPlayed()){
+            return state.rules.waves || state.rules.attackMode
+                || state.enemies > 0 || SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam);
+        }
         if(net != null && net.isConnectedClient() && state.isCampaign()){
             return MultiSectorCoordinator.get().isSyncedAttacked(this);
         }
-        return save != null && (info.waves || info.attack) && info.hasCore;
+        return save != null && (info.waves || info.attack || info.hasEnemyUnits) && (info.hasCore || info.hasFriendlyUnits);
     }
 
     /** @return whether the player has a base (active save with a core) here. */
@@ -186,11 +216,17 @@ public class Sector{
     }
 
     public boolean isCaptured(){
-        if(isBeingPlayed()) return !state.rules.waves && !state.rules.attackMode;
+        if(isBeingPlayed()){
+            return !state.rules.waves && !state.rules.attackMode
+                && state.teams.cores(state.rules.waveTeam).isEmpty()
+                && state.enemies == 0
+                && !SectorTroopAirliftManager.hasLivingTroops(state.rules.waveTeam)
+                && (state.teams.playerCores().size > 0 || SectorTroopAirliftManager.hasLivingTroops(state.rules.defaultTeam));
+        }
         if(net != null && net.isConnectedClient() && state.isCampaign()){
             return MultiSectorCoordinator.get().isSyncedCaptured(this);
         }
-        return save != null && !info.waves && !info.attack;
+        return save != null && !info.waves && !info.attack && !info.hasEnemyUnits && (info.hasCore || info.hasFriendlyUnits);
     }
 
     public boolean hasSave(){

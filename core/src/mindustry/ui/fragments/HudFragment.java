@@ -1178,8 +1178,35 @@ public class HudFragment{
                 return builder;
             }
 
-            if(!state.rules.waves && state.isCampaign()){
-                builder.append("[lightgray]").append(Core.bundle.get("sector.curcapture"));
+            if(state.isCampaign()){
+                boolean friendlyCoreDead = state.teams.playerCores().isEmpty();
+                int friendlyTroops = SectorTroopAirliftManager.countLivingTroops(state.rules.defaultTeam);
+                boolean enemyCoresDead = state.teams.cores(state.rules.waveTeam).isEmpty();
+                int enemyTroops = Math.max(state.enemies, SectorTroopAirliftManager.countLivingTroops(state.rules.waveTeam));
+                boolean contested = state.rules.waves || state.rules.attackMode || enemyTroops > 0;
+
+                if(!contested){
+                    if(friendlyCoreDead){
+                        builder.append("[#ffd37f]已肃清敌军（无核心，剩余兵员: ").append(friendlyTroops).append("）");
+                    }else{
+                        builder.append("[lightgray]").append(Core.bundle.get("sector.curcapture"));
+                    }
+                    return builder;
+                }
+
+                if(friendlyCoreDead || (state.rules.attackMode && enemyCoresDead)){
+                    builder.append("[#ff9f43]交战区[]");
+                    if(friendlyCoreDead){
+                        builder.append("\n[scarlet]我方核心已失[] [white]存活兵员: ").append(friendlyTroops);
+                    }
+                    if(enemyCoresDead && enemyTroops > 0){
+                        builder.append("\n[#ffd37f]敌方核心已毁[] [white]残余敌军: ").append(enemyTroops);
+                    }
+                    if(!state.rules.waves){
+                        return builder;
+                    }
+                    builder.append("\n");
+                }
             }
 
             if(!state.rules.waves){

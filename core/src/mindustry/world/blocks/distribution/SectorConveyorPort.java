@@ -421,9 +421,11 @@ public class SectorConveyorPort extends Block{
             intakeCarry = Math.min(2f, intakeCarry + intakeRate * dtSec);
 
             if(isCampaignOwned()){
-                ensureRegistered();
                 Sector sec = state.getSector();
                 SectorConveyorManager mgr = SectorConveyorManager.get();
+                if(portNumber <= 0 || mgr.getPort(sec, isSender, portNumber) == null){
+                    ensureRegistered();
+                }
 
                 if(isSender){
                     // Connected multiplayer clients defer cross-sector transfers to the authoritative Host

@@ -157,7 +157,12 @@ public class SectorOccupancy{
 
     public synchronized void releaseLeasesHeldBy(String holderUuid){
         if(holderUuid == null) return;
-        leases.values().removeIf(l -> holderUuid.equals(l.holderUuid));
+        Iterator<SectorLease> it = leases.values().iterator();
+        while(it.hasNext()){
+            if(holderUuid.equals(it.next().holderUuid)){
+                it.remove();
+            }
+        }
     }
 
     public synchronized List<SectorLease> expireStaleLeases(long nowMs, long timeoutMs){
@@ -196,7 +201,8 @@ public class SectorOccupancy{
         for(PlayerPresence p : presences.values()){
             if(p.planetName.isEmpty() || p.sectorId < 0) continue;
             SectorKey key = p.sectorKey();
-            sectorCounts.put(key, sectorCounts.getOrDefault(key, 0) + 1);
+            Integer prev = sectorCounts.get(key);
+            sectorCounts.put(key, (prev != null ? prev : 0) + 1);
         }
         totalPlayers = presences.size();
     }

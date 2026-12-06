@@ -44,6 +44,7 @@ import mindustry.maps.*;
 import mindustry.type.*;
 import mindustry.type.Planet.*;
 import mindustry.ui.*;
+import mindustry.ui.fragments.*;
 import mindustry.world.blocks.campaign.TroopLaunchPad.*;
 import mindustry.world.blocks.storage.*;
 import mindustry.world.blocks.storage.CoreBlock.*;
@@ -97,6 +98,10 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     /** V3.9: Dedicated Troop Airlift View ("调兵视野"), strictly mutually exclusive with Normal / Power / Resource views. */
     public boolean troopViewMode = false;
     private int lastTroopRevision = -1;
+    private float troopSubSec = 0f;
+    private @Nullable TroopAirliftMission hoveredMission = null;
+    private final Vec3 tmpArcA = new Vec3(), tmpArcB = new Vec3(), tmpArcM = new Vec3(),
+        tmpArcPos = new Vec3(), tmpArcTan = new Vec3(), tmpArcNormal = new Vec3(), tmpArcRight = new Vec3();
     /** V3.9: Active troop launch pad when selecting target sector & route on the planet map. */
     private @Nullable TroopLaunchPadBuild activeTroopPad = null;
     private final IntSet troopAdjacentIds = new IntSet();
@@ -104,6 +109,8 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     private boolean prewarmed = false;
     /** Tracks whether the collapsed sector list needs rebuilding when expanded. */
     private boolean sectorListDirty = true;
+    /** Prevents opening duplicate first-time tutorial choice dialogs. */
+    private boolean tutorialDialogOpen = false;
 
     public PlanetDialog(){
         super("", Styles.fullDialog);
@@ -212,25 +219,54 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         shown(this::setup);
 
-        // Enter Serpulo directly on first campaign open (Erekir campaign entry is hidden).
+        // Enter Serpulo directly on first campaign open (Erekir campaign entry is hidden),
+        // and prompt once to choose whether to show the vanilla campaign tutorial.
         shown(() -> {
-            if(!net.isConnectedClient() && !settings.getBool("campaignselect") && !content.planets().contains(p -> p.sectors.contains(Sector::hasBase))){
-                state.planet = Planets.serpulo;
-                settings.put("lastplanet", Planets.serpulo.name);
-                settings.put("campaignselect", true);
-                lookAt(state.planet.getStartSector());
-                selectSector(state.planet.getStartSector());
-            }else if(hadSerpuloRemaps && settings.getBoolOnce("serpulo-remaps-notice")){
-                var diag = new BaseDialog("@campaign.rework.title");
-                diag.cont.add("@campaign.rework.serpulo").labelAlign(Align.center).growX().wrap().maxWidth(500f);
-                diag.buttons.button("@ok", Icon.ok, diag::hide).size(280f, 64f);
+            if(!net.isConnectedClient()){
+                if(!settings.getBool("campaignselect") && !content.planets().contains(p -> p.sectors.contains(Sector::hasBase))){
+                    state.planet = Planets.serpulo;
+                    settings.put("lastplanet", Planets.serpulo.name);
+                    settings.put("campaignselect", true);
+                    lookAt(state.planet.getStartSector());
+                    selectSector(state.planet.getStartSector());
+                }
 
-                app.post(diag::show);
+                if(!settings.getBool(HintsFragment.KEY_TUTORIAL_CHOSEN, false)){
+                    showTutorialChoiceDialog();
+                }else if(hadSerpuloRemaps && settings.getBoolOnce("serpulo-remaps-notice")){
+                    var diag = new BaseDialog("@campaign.rework.title");
+                    diag.cont.add("@campaign.rework.serpulo").labelAlign(Align.center).growX().wrap().maxWidth(500f);
+                    diag.buttons.button("@ok", Icon.ok, diag::hide).size(280f, 64f);
+
+                    app.post(diag::show);
+                }
             }
         });
 
         // Pre-warm planet FBO, bloom buffers, and 3D shaders once after startup so clicking Campaign has no cold-start hitch.
         Events.on(ClientLoadEvent.class, e -> Core.app.post(this::prewarm));
+    }
+
+    private void showTutorialChoiceDialog(){
+        if(tutorialDialogOpen) return;
+        tutorialDialogOpen = true;
+
+        var diag = new BaseDialog("新手教程设置");
+        diag.cont.margin(16f);
+        diag.cont.add("是否显示战役新手教程？\n\n开启：按原版流程正常显示新手教程与引导提示。\n跳过：移除零号地区及后续区块的教程与提示。\n\n（联机模式下由房主端设置决定）")
+            .labelAlign(Align.center).growX().wrap().width(Math.min(480f, Core.graphics.getWidth() / Scl.scl(1f) - 80f));
+        diag.buttons.defaults().size(210f, 60f);
+        diag.buttons.button("开启新手教程", Icon.book, () -> {
+            HintsFragment.setLocalTutorialChoice(true);
+            diag.hide();
+        });
+        diag.buttons.button("跳过教程", Icon.play, () -> {
+            HintsFragment.setLocalTutorialChoice(false);
+            diag.hide();
+        });
+        diag.hidden(() -> tutorialDialogOpen = false);
+
+        app.post(diag::show);
     }
 
     /** Silently pre-allocates planet FBOs and warms 3D planet/grid/bloom shaders offscreen. */
@@ -617,7 +653,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         if(sector.planet.generator == null) return false;
 
-        if(mode == look && SectorTroopAirliftManager.get().hasFriendlyBeachhead(sector)) return true;
+        if(mode == look && sector.hasFriendlyPresence()) return true;
 
         if(sector.isShielded()) return false;
 
@@ -694,7 +730,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 if(canSelect(sec) || sec.unlocked() || debugSelect){
 
                     Color color =
+                    sec.isAttacked() ? Tmp.c2.set(Team.sharded.color).lerp(Team.crux.color, 0.5f) :
                     sec.hasBase() ? Tmp.c2.set(Team.sharded.color).lerp(Team.crux.color, sec.hasEnemyBase() ? 0.5f : 0f) :
+                    sec.hasFriendlyTroops() ? Team.sharded.color :
                     sec.preset != null && sec.preset.requireUnlock ?
                         sec.preset.unlocked() ? Tmp.c2.set(Team.derelict.color).lerp(Color.white, Mathf.absin(Time.time, 10f, 1f)) :
                         Color.gray :
@@ -1085,9 +1123,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                             Draw.color(mainCol, state.uiAlpha);
                             Fill.circle(0f, 0f, isSel ? 5.8f : 4.5f);
                         }
-                        Fonts.outline.getData().setScale(0.24f);
+                        Fonts.outline.getData().setScale(0.16f);
                         Fonts.outline.setColor(Tmp.c1.set(isBeachhead ? Color.scarlet : Color.white).a(state.uiAlpha));
-                        Fonts.outline.draw(usedCp + "/" + capCp, 0f, -6.5f, Align.center);
+                        Fonts.outline.draw(usedCp + "/" + capCp, 0f, -5.5f, Align.center);
                         Fonts.outline.setColor(Color.white);
                         Fonts.outline.getData().setScale(1f);
                         Draw.reset();
@@ -1121,40 +1159,35 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             }
         }
 
-        //V3.9: Draw moving pod markers for in-flight airlift missions in Troop Airlift View
+        //V3.9: Draw smooth clickable directional moving triangles along the exact 3D flight arcs in Troop Airlift View
         if(drawTroopDots){
             java.util.List<TroopAirliftMission> missions = SectorTroopAirliftManager.get().getActiveMissions(planet);
-            TextureRegion customPodMarker = TroopAirliftAssets.findOrFallback(TroopAirliftAssets.UI_AIRLIFT_POD_MARKER, null);
             for(int i = 0; i < missions.size(); i++){
                 TroopAirliftMission m = missions.get(i);
-                if(m.lockedRoute.length < 2) continue;
-                int totalHops = m.lockedRoute.length - 1;
-                float scaled = m.progress() * totalHops;
-                int seg = Math.min(totalHops - 1, Math.max(0, (int)Math.floor(scaled)));
-                int fromId = m.lockedRoute[seg];
-                int toId = m.lockedRoute[seg + 1];
-                if(fromId < 0 || fromId >= planet.sectors.size || toId < 0 || toId >= planet.sectors.size) continue;
-                Sector sFrom = planet.sectors.get(fromId);
-                Sector sTo = planet.sectors.get(toId);
-                Sector anchorSec = (scaled - seg) < 0.5f ? sFrom : sTo;
-                if(anchorSec.tile.v.dot(tmpCamDir) < -0.25f) continue;
-                final int remSecs = Math.max(0, (int)Math.ceil(m.remainingSeconds()));
-                final Color col = m.launchMode == LaunchMode.BEACHHEAD ? Pal.remove : Pal.accent;
-                planets.drawPlane(anchorSec, () -> {
-                    if(customPodMarker != null){
-                        Draw.color(Color.white, state.uiAlpha);
-                        Draw.rect(customPodMarker, 0f, 10f, 16f, 16f);
-                    }else{
-                        Draw.color(col, state.uiAlpha);
-                        Fill.poly(0f, 10f, 3, 5.5f, 90f);
-                    }
-                    Fonts.outline.getData().setScale(0.26f);
-                    Fonts.outline.setColor(Tmp.c1.set(col).a(state.uiAlpha));
-                    Fonts.outline.draw(remSecs + "s", 0f, 17f, Align.center);
-                    Fonts.outline.setColor(Color.white);
-                    Fonts.outline.getData().setScale(1f);
+                if(!computeMissionArcFrame(planet, m, tmpArcPos, tmpArcTan, tmpArcRight)) continue;
+
+                final Color col = m.launchMode == LaunchMode.BEACHHEAD
+                    ? Pal.remove
+                    : (m.routeMode == RouteMode.SAFE ? Pal.heal : Pal.accent);
+                final boolean isHoveredMission = (m == hoveredMission);
+                final float sc = isHoveredMission ? 1.24f : 1f;
+
+                Gl.disable(Gl.cullFace);
+                Draw.batch(planets.projector, () -> {
+                    planets.projector.setPlane(tmpArcPos, tmpArcTan, tmpArcRight);
+                    // Soft translucent outer glow triangle (brightens subtly when hovered)
+                    Draw.color(isHoveredMission ? Color.white : col, state.uiAlpha * (isHoveredMission ? 0.42f : 0.28f));
+                    Fill.tri(0f, 6.4f * sc, -4.4f * sc, -3.5f * sc, 4.4f * sc, -3.5f * sc);
+                    // Crisp two-wing aerospace chevron pointing strictly forward (+Y)
+                    Draw.color(col, state.uiAlpha);
+                    Fill.tri(0f, 5.2f * sc, -3.3f * sc, -2.9f * sc, 0f, -1.1f * sc);
+                    Fill.tri(0f, 5.2f * sc, 0f, -1.1f * sc, 3.3f * sc, -2.9f * sc);
+                    // Bright white nose highlight
+                    Draw.color(Color.white, state.uiAlpha * 0.90f);
+                    Fill.tri(0f, 3.0f * sc, -1.0f * sc, -0.7f * sc, 1.0f * sc, -0.7f * sc);
                     Draw.reset();
                 });
+                Gl.enable(Gl.cullFace);
             }
         }
 
@@ -1263,6 +1296,17 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
                         //Resource View / Troop Airlift View click-to-inspect only (prevents accidental double-tap sector entry)
                         if((resourceViewMode || troopViewMode) && mode == look){
+                            if(troopViewMode && state.planet != null){
+                                TroopAirliftMission clickedMission = pickActiveMission(
+                                    state.planet,
+                                    event.stageX + Core.scene.marginLeft,
+                                    event.stageY + Core.scene.marginBottom
+                                );
+                                if(clickedMission != null){
+                                    showInFlightMissionDialog(state.planet, clickedMission);
+                                    return;
+                                }
+                            }
                             selected = hovered;
                             updateSelected();
                             return;
@@ -1366,9 +1410,19 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                     }
                 }
                 if(troopViewMode){
+                    if(mode == look && state.planet != null){
+                        if(!net.isConnectedClient() && Vars.state != null && Vars.state.isCampaign() && Vars.state.isPaused()){
+                            // Keep troop airlift timers and moving formation progress ticking smoothly while PlanetDialog pauses combat.
+                            SectorTroopAirliftManager.get().stepPlanet(state.planet, Math.min(delta, 0.25f));
+                            troopSubSec = 0f;
+                        }else{
+                            troopSubSec = Math.min(1f, troopSubSec + Math.min(delta, 0.25f));
+                        }
+                    }
                     int rev = SectorTroopAirliftManager.get().getUiRevision();
                     if(rev != lastTroopRevision){
                         lastTroopRevision = rev;
+                        troopSubSec = 0f;
                         if(selected != null){
                             updateSelected();
                         }
@@ -1498,7 +1552,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         notifs.clear();
 
-        var all = state.planet.sectors.select(Sector::hasBase);
+        var all = state.planet.sectors.select(Sector::hasFriendlyPresence);
         all.sort(Structs.comps(Structs.comparingBool(s -> !s.isAttacked()), Structs.comparingInt(s -> s.save == null ? 0 : -(int)s.save.meta.timePlayed)));
 
         notifs.pane(p -> {
@@ -1518,7 +1572,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             readd[0] = () -> {
                 con.clearChildren();
                 for(Sector sec : all){
-                    if(sec.hasBase() && (searchText.isEmpty() || sec.name().toLowerCase().contains(searchText.toLowerCase()))){
+                    if(sec.hasFriendlyPresence() && (searchText.isEmpty() || sec.name().toLowerCase().contains(searchText.toLowerCase()))){
                         con.button(t -> {
                             t.marginRight(10f);
                             t.left();
@@ -1648,7 +1702,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             sectorTop.color.a = Mathf.lerpDelta(sectorTop.color.a, 1f, 0.1f);
         }
 
-        if(hovered != null && state.planet.hasGrid()){
+        if(hoveredMission != null){
+            hoverLabel.remove();
+        }else if(hovered != null && state.planet.hasGrid()){
             addChild(hoverLabel);
             hoverLabel.toFront();
             hoverLabel.touchable = Touchable.disabled;
@@ -1724,6 +1780,12 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             hovered = selected = null;
         }
 
+        if(!mobile && troopViewMode && mode == look && Core.scene.getDialog() == this && state.planet != null && state.planet.hasGrid()){
+            hoveredMission = pickActiveMission(state.planet, Core.input.mouseX(), Core.input.mouseY());
+        }else{
+            hoveredMission = null;
+        }
+
         state.zoom = Mathf.lerpDelta(state.zoom, zoom, 0.4f);
         state.uiAlpha = Mathf.lerpDelta(state.uiAlpha, Mathf.num(state.zoom < 1.9f), 0.1f);
     }
@@ -1774,7 +1836,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         dialog.addCloseButton();
 
-        if(sector.hasBase() && (!net.isConnectedClient() || MultiSectorCoordinator.get().canLocalGuestAbandon())){
+        if(sector.hasFriendlyPresence() && (!net.isConnectedClient() || MultiSectorCoordinator.get().canLocalGuestAbandon())){
             dialog.buttons.button("@sector.abandon", Icon.cancel, () -> abandonSectorConfirm(sector, dialog::hide));
         }
 
@@ -1797,22 +1859,20 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 //after dialog is hidden
                 Time.runTask(7f, () -> {
                     SectorTroopAirliftManager.get().onSectorLost(sector);
-                    //force game over in a more dramatic fashion
+                    //force game over by destroying both cores and all surviving friendly troops
                     for(var core : player.team().cores().copy()){
                         core.kill();
                     }
-                    //if abandoning a coreless beachhead sector, also destroy remaining beachhead troops
-                    if(player.team().cores().isEmpty()){
-                        final Seq<Unit> toKill = new Seq<>();
-                        Groups.unit.each(u -> u.team == player.team(), toKill::add);
-                        for(int i = 0; i < toKill.size; i++){
-                            toKill.get(i).kill();
-                        }
+                    final Seq<Unit> toKill = new Seq<>();
+                    Groups.unit.each(u -> u.team == player.team(), toKill::add);
+                    for(int i = 0; i < toKill.size; i++){
+                        toKill.get(i).kill();
                     }
                 });
             }else{
                 sector.info.items.clear();
                 sector.info.hasCore = false;
+                sector.info.hasFriendlyUnits = false;
                 sector.info.production.clear();
                 sector.saveInfo();
                 SectorPowerGridManager.get().onSectorLost(sector);
@@ -1826,7 +1886,15 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
     void addSurvivedInfo(Sector sector, Table table, boolean wrap){
         if(!wrap){
-            table.add("@sectors.underattack").wrapLabel(wrap).row();
+            if(!sector.hasBase() && sector.hasFriendlyTroops()){
+                table.add("[#ff9f43]交战区（核心已失，兵员激战中）").wrapLabel(wrap).row();
+            }else if(sector.hasBase() && sector.hasEnemyTroops() && !sector.hasEnemyBase()){
+                table.add("[#ff9f43]交战区（敌方残余兵员未肃清）").wrapLabel(wrap).row();
+            }else{
+                table.add("[#ff9f43]交战区[] - " + Core.bundle.get("sectors.underattack")).wrapLabel(wrap).row();
+            }
+        }else{
+            table.add("[#ff9f43]交战区").wrapLabel(true).row();
         }
     }
 
@@ -2000,11 +2068,11 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             }
         }
 
-        if(sector.hasBase()){
+        if(sector.hasFriendlyPresence()){
             stable.button("@stats", Icon.info, Styles.cleart, () -> showStats(sector)).height(40f).fillX().row();
         }
 
-        if((sector.hasBase() && mode == look) || canSelect(sector) || (sector.preset != null && sector.preset.alwaysUnlocked) || debugSelect){
+        if((sector.hasFriendlyPresence() && mode == look) || canSelect(sector) || (sector.preset != null && sector.preset.alwaysUnlocked) || debugSelect){
             if(Vars.showSectorSubmissions){
                 String link = SectorSubmissions.getSectorThread(sector);
                 if(link != null){
@@ -2015,11 +2083,15 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             }
 
             boolean hasBeachhead = mode == look && SectorTroopAirliftManager.get().hasFriendlyBeachhead(sector);
+            boolean hasCorelessTroops = mode == look && !sector.hasBase() && sector.hasFriendlyTroops();
+            boolean directTroopEntry = hasBeachhead || hasCorelessTroops;
             if(hasBeachhead){
                 stable.add("[#ffd37f]抢滩部队已就位（无核心）").padTop(2f).row();
+            }else if(hasCorelessTroops){
+                stable.add(sector.isAttacked() ? "[#ff9f43]我方存活兵员仍在交战（无核心）" : "[#ffd37f]我方兵员驻守中（无核心）").padTop(2f).row();
             }
 
-            boolean noCandidate = !hasBeachhead && hasNoCandidate(sector);
+            boolean noCandidate = !directTroopEntry && hasNoCandidate(sector);
             boolean guestNoPerm = net.isConnectedClient() && mode == look && !sector.isBeingPlayed() && (
                 sector.hasBase()
                     ? !MultiSectorCoordinator.get().canLocalGuestSwitchSector()
@@ -2031,11 +2103,12 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 sector.isBeingPlayed() ? "@sectors.resume" :
                 guestNoPerm ? "房主未开放权限" :
                 hasBeachhead ? "进入抢滩" :
+                hasCorelessTroops ? (sector.isAttacked() ? "进入交战区" : "@sectors.go") :
                 sector.hasBase() ? "@sectors.go" :
                 locked ? "@locked" :
                 noCandidate ? "@sectors.nolaunchcandidate" :
                 "@sectors.launch",
-                ((locked && !hasBeachhead) || guestNoPerm) ? Icon.lock : Icon.play, this::playSelected).growX().height(54f).minWidth(170f).padTop(4).disabled((locked && !hasBeachhead) || noCandidate || guestNoPerm);
+                ((locked && !directTroopEntry) || guestNoPerm) ? Icon.lock : Icon.play, this::playSelected).growX().height(54f).minWidth(170f).padTop(4).disabled((locked && !directTroopEntry) || noCandidate || guestNoPerm);
         }
     }
 
@@ -2158,19 +2231,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         boolean shouldHide = true;
 
-        //save before launch.
-        if(control.saves.getCurrent() != null && Vars.state.isGame() && mode != select && !net.isConnectedClient()){
-            try{
-                control.saves.getCurrent().save();
-            }catch(Throwable e){
-                e.printStackTrace();
-                ui.showException("[accent]" + Core.bundle.get("savefail"), e);
-            }
-        }
-
         if(mode == look && !sector.hasBase()){
-            // V3.9: Direct coreless beachhead entry skips LaunchLoadoutDialog so no core is spawned.
-            if(SectorTroopAirliftManager.get().hasFriendlyBeachhead(sector)){
+            // Direct coreless entry for beachhead or surviving-troop contested sectors (no core spawn).
+            if(sector.hasFriendlyTroops() || SectorTroopAirliftManager.get().hasFriendlyBeachhead(sector)){
                 hide();
                 control.playSector(sector);
                 return;
@@ -2187,7 +2250,10 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 //free launch.
                 control.playSector(sector);
             }else{
-                CoreBlock block = sector.allowLaunchSchematics() ? (from.info.bestCoreType instanceof CoreBlock b ? b : (CoreBlock)from.planet.defaultCore) : (CoreBlock)from.planet.defaultCore;
+                Block liveBestCore = from.isBeingPlayed() && Vars.state.rules != null && Vars.state.rules.defaultTeam != null && Vars.state.rules.defaultTeam.cores().any()
+                    ? Vars.state.rules.defaultTeam.cores().max(e -> e.block.size).block
+                    : from.info.bestCoreType;
+                CoreBlock block = sector.allowLaunchSchematics() ? (liveBestCore instanceof CoreBlock b ? b : (CoreBlock)from.planet.defaultCore) : (CoreBlock)from.planet.defaultCore;
 
                 loadouts.show(block, from, sector, () -> {
                     var loadout = universe.getLastLoadout();
@@ -2936,35 +3002,149 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         }
 
         if(!missions.isEmpty()){
-            int inCount = 0, outCount = 0;
-            float soonestIn = Float.MAX_VALUE;
-            for(int i = 0; i < missions.size(); i++){
-                TroopAirliftMission m = missions.get(i);
-                if(m.targetSectorId == sector.id){
-                    inCount++;
-                    if(m.remainingSeconds() < soonestIn) soonestIn = m.remainingSeconds();
-                }else{
-                    outCount++;
+            final Sector targetSec = sector;
+            stable.label(() -> {
+                java.util.ArrayList<TroopAirliftMission> live = SectorTroopAirliftManager.get().getMissionsInvolvingSector(targetSec);
+                if(live.isEmpty()) return "[lightgray]在途批次已全部抵达";
+                int inCount = 0, outCount = 0;
+                float soonestIn = Float.MAX_VALUE;
+                for(int i = 0; i < live.size(); i++){
+                    TroopAirliftMission m = live.get(i);
+                    if(m.targetSectorId == targetSec.id){
+                        inCount++;
+                        if(m.remainingSeconds() < soonestIn) soonestIn = m.remainingSeconds();
+                    }else{
+                        outCount++;
+                    }
                 }
-            }
-            String inStr = inCount > 0 ? ("驶入 " + inCount + " 批（最近 " + Math.max(0, (int)Math.ceil(soonestIn)) + "s）") : "";
-            String outStr = outCount > 0 ? ("驶出 " + outCount + " 批") : "";
-            String sep = (!inStr.isEmpty() && !outStr.isEmpty()) ? " ｜ " : "";
-            stable.add("[accent]在途航线：" + inStr + sep + outStr).pad(3f).row();
+                String inStr = inCount > 0 ? ("驶入 " + inCount + " 批（最近 " + Math.max(0, (int)Math.ceil(soonestIn)) + "s）") : "";
+                String outStr = outCount > 0 ? ("驶出 " + outCount + " 批") : "";
+                String sep = (!inStr.isEmpty() && !outStr.isEmpty()) ? " ｜ " : "";
+                return "[accent]在途航线：" + inStr + sep + outStr;
+            }).pad(3f).row();
         }else if(!sector.hasBase() && !beachhead && pending.isEmpty()){
             stable.add("[lightgray]暂无在途调兵批次").pad(2f).row();
         }
     }
 
-    /** V3.9 Troop Airlift View detail dialog opened from the right-bottom "详情" button. */
+    /**
+     * Evaluates the exact 3D world position (and optional forward/right tangent basis) of an active
+     * airlift formation's moving chevron-triangle along its quadratic Bezier flight arc.
+     * Assumes {@code tmpCamDir} holds the planet-local camera direction for front-hemisphere culling.
+     */
+    private boolean computeMissionArcFrame(
+        Planet planet,
+        TroopAirliftMission m,
+        Vec3 outPos,
+        @Nullable Vec3 outTan,
+        @Nullable Vec3 outRight
+    ){
+        if(planet == null || m == null || m.lockedRoute == null || m.lockedRoute.length < 2) return false;
+        int totalHops = m.lockedRoute.length - 1;
+        boolean useSubSec = Vars.state != null && (!Vars.state.isPaused() || net.isConnectedClient());
+        float smoothElapsed = m.elapsedSeconds + (useSubSec ? troopSubSec : 0f);
+        float smoothProgress = m.totalDurationSeconds <= 0.001f
+            ? 1f : Mathf.clamp(smoothElapsed / m.totalDurationSeconds, 0f, 1f);
+        float scaled = smoothProgress * totalHops;
+        int seg = Math.min(totalHops - 1, Math.max(0, (int)Math.floor(scaled)));
+        float t = Mathf.clamp(scaled - seg, 0f, 1f);
+        int fromId = m.lockedRoute[seg];
+        int toId = m.lockedRoute[seg + 1];
+        if(fromId < 0 || fromId >= planet.sectors.size || toId < 0 || toId >= planet.sectors.size) return false;
+
+        Sector sFrom = planet.sectors.get(fromId);
+        Sector sTo = planet.sectors.get(toId);
+        float scaledOutlineRad = outlineRad * planet.radius;
+
+        // Exact quadratic Bezier arc matching Planet.drawArc(..., 0.28f, ...) from sFrom (t=0) to sTo (t=1)
+        tmpArcA.set(sFrom.tile.v).setLength(scaledOutlineRad);
+        tmpArcB.set(sTo.tile.v).setLength(scaledOutlineRad);
+        float dot = 1f - (Tmp.v32.set(sFrom.tile.v).nor().dot(Tmp.v33.set(sTo.tile.v).nor()) + 1f) / 2f;
+        tmpArcM.set(sTo.tile.v).add(sFrom.tile.v).scl(0.5f).setLength(planet.radius * 1.28f + dot * 1.35f);
+
+        float inv = 1f - t;
+        float wA = inv * inv;
+        float wM = 2f * inv * t;
+        float wB = t * t;
+        outPos.set(
+            wA * tmpArcA.x + wM * tmpArcM.x + wB * tmpArcB.x,
+            wA * tmpArcA.y + wM * tmpArcM.y + wB * tmpArcB.y,
+            wA * tmpArcA.z + wM * tmpArcM.z + wB * tmpArcB.z
+        );
+
+        tmpArcNormal.set(outPos).nor();
+        if(tmpArcNormal.dot(tmpCamDir) < -0.25f) return false;
+
+        float planetRot = -planet.getRotation();
+        if(outTan != null || outRight != null){
+            float d0 = 2f * inv;
+            float d1 = 2f * t;
+            Vec3 tan = outTan != null ? outTan : tmpArcTan;
+            tan.set(
+                d0 * (tmpArcM.x - tmpArcA.x) + d1 * (tmpArcB.x - tmpArcM.x),
+                d0 * (tmpArcM.y - tmpArcA.y) + d1 * (tmpArcB.y - tmpArcM.y),
+                d0 * (tmpArcM.z - tmpArcA.z) + d1 * (tmpArcB.z - tmpArcM.z)
+            );
+            tan.add(tmpArcNormal, -tan.dot(tmpArcNormal));
+            if(tan.len2() < 1e-6f){
+                tan.set(tmpArcB).sub(tmpArcA);
+                tan.add(tmpArcNormal, -tan.dot(tmpArcNormal));
+            }
+            if(tan.len2() < 1e-6f) return false;
+            tan.nor();
+            if(outRight != null){
+                outRight.set(tan).crs(tmpArcNormal).nor().rotate(Vec3.Y, planetRot).nor();
+            }
+            tan.rotate(Vec3.Y, planetRot).nor();
+        }
+
+        outPos.rotate(Vec3.Y, planetRot).add(planet.position);
+        return true;
+    }
+
+    /** Screen-space hit test for clicking or hovering an in-flight formation's moving triangle. */
+    private @Nullable TroopAirliftMission pickActiveMission(@Nullable Planet planet, float screenX, float screenY){
+        if(planet == null || state.uiAlpha <= 0.01f) return null;
+        java.util.List<TroopAirliftMission> missions = SectorTroopAirliftManager.get().getActiveMissions(planet);
+        if(missions.isEmpty()) return null;
+
+        computeLocalCameraDir(planet, tmpCamDir);
+        float hitRadius = Scl.scl(28f);
+        float bestDist2 = hitRadius * hitRadius;
+        TroopAirliftMission best = null;
+
+        for(int i = 0; i < missions.size(); i++){
+            TroopAirliftMission m = missions.get(i);
+            if(!computeMissionArcFrame(planet, m, tmpArcPos, null, null)) continue;
+            Vec3 proj = planets.cam.project(Tmp.v31.set(tmpArcPos));
+            if(proj.z < 0f || proj.z > 1f) continue;
+            float dx = proj.x - screenX;
+            float dy = proj.y - screenY;
+            float d2 = dx * dx + dy * dy;
+            if(d2 < bestDist2){
+                bestDist2 = d2;
+                best = m;
+            }
+        }
+        return best;
+    }
+
+    private static String formatFlightSeconds(int totalSeconds){
+        int secs = Math.max(0, totalSeconds);
+        if(secs < 60) return secs + " 秒";
+        int mins = secs / 60;
+        int rem = secs % 60;
+        return mins + " 分 " + rem + " 秒";
+    }
+
+    /** V3.9 Troop Airlift View sector detail dialog (garrison & cores only; in-flight details open exclusively via clicking a moving triangle). */
     private void showTroopSectorDetails(Sector sector){
         if(sector == null) return;
         SectorTroopAirliftManager tm = SectorTroopAirliftManager.get();
         SectorGarrisonSnapshot gar = tm.getSectorGarrison(sector);
-        java.util.ArrayList<TroopAirliftMission> missions = tm.getMissionsInvolvingSector(sector);
         java.util.List<PendingArrivalBatch> pending = tm.getPlanetState(sector.planet).getPendingArrivals(sector.id);
 
-        BaseDialog dlg = new BaseDialog(sector.name() + " · 调兵与驻军详情");
+        BaseDialog dlg = new BaseDialog(sector.name() + " · 驻军详情");
         dlg.addCloseButton();
         dlg.cont.pane(t -> {
             t.top().left().defaults().left().growX().padBottom(6f);
@@ -3003,28 +3183,178 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                     }).growX().row();
                 }
             }
+        }).width(480f).maxHeight(520f);
+        dlg.show();
+    }
 
-            t.add("[accent]相关在途调兵航线（" + missions.size() + " 批）").padTop(4f).row();
-            if(missions.isEmpty()){
-                t.add("[lightgray]当前无驶向或驶离该区块的在途批次。").row();
-            }else{
-                for(int i = 0; i < missions.size(); i++){
-                    TroopAirliftMission m = missions.get(i);
-                    String fromName = (m.originSectorId >= 0 && m.originSectorId < sector.planet.sectors.size)
-                        ? sector.planet.sectors.get(m.originSectorId).name() : ("#" + m.originSectorId);
-                    String toName = (m.targetSectorId >= 0 && m.targetSectorId < sector.planet.sectors.size)
-                        ? sector.planet.sectors.get(m.targetSectorId).name() : ("#" + m.targetSectorId);
-                    String dir = m.targetSectorId == sector.id ? "[#84f491]驶入[]" : "[accent]驶出[]";
-                    String modeStr = m.launchMode == LaunchMode.BEACHHEAD ? "抢滩" : (m.routeMode == RouteMode.SAFE ? "安全航道" : "快速航道");
-                    t.table(Tex.button, r -> {
-                        r.left().defaults().left().pad(2f);
-                        r.add(dir + " " + fromName + " → " + toName + "（" + modeStr + " · " + m.hops() + " 跳）").row();
-                        r.add("[lightgray]载荷：" + m.livingUnitCount() + " 台 / " + m.livingCp() + " 点 ｜ 剩余时间：[accent]"
-                            + Math.max(0, (int)Math.ceil(m.remainingSeconds())) + " 秒[]").row();
-                    }).growX().row();
+    private static class MissionUnitGroup{
+        String typeName;
+        int tier;
+        int count;
+        int totalCp;
+        float hpSum;
+        float maxHpSum;
+        int damagedCount;
+    }
+
+    /** Single-entry dialog opened exclusively by clicking a moving triangle on a flight arc in Troop View. */
+    private void showInFlightMissionDialog(Planet planet, TroopAirliftMission mission){
+        if(planet == null || mission == null) return;
+        final int missionId = mission.missionId;
+        final String fromName = (mission.originSectorId >= 0 && mission.originSectorId < planet.sectors.size)
+            ? planet.sectors.get(mission.originSectorId).name() : ("#" + mission.originSectorId);
+        final String toName = (mission.targetSectorId >= 0 && mission.targetSectorId < planet.sectors.size)
+            ? planet.sectors.get(mission.targetSectorId).name() : ("#" + mission.targetSectorId);
+        final String modeLabel = mission.launchMode == LaunchMode.BEACHHEAD
+            ? "[scarlet]抢滩登陆[]"
+            : (mission.routeMode == RouteMode.SAFE ? "[#84f491]常规 · 安全航道[]" : "[accent]常规 · 快速航道[]");
+
+        float btnW = mobile ? 168f : 210f;
+        float contentW = Math.min(440f, Math.max(280f, Core.graphics.getWidth() / Scl.scl(1f) - 36f));
+
+        BaseDialog dlg = new BaseDialog("飞行中编队详情");
+        dlg.addCloseButton(btnW);
+        dlg.buttons.button("[scarlet]自毁编队", Icon.cancel, () -> {
+            TroopAirliftMission live = SectorTroopAirliftManager.get().findActiveMission(planet, missionId);
+            if(live == null){
+                dlg.hide();
+                return;
+            }
+            ui.showConfirm(
+                "确认自毁编队",
+                "确定要自毁从 [accent]" + fromName + "[] 飞往 [accent]" + toName + "[] 的编队（存活 "
+                    + live.livingUnitCount() + " 台 / " + live.livingCp() + " 点）吗？\n[scarlet]自毁后该编队所有兵员将立即损失，无法恢复。[]",
+                () -> {
+                    if(SectorTroopAirliftManager.get().selfDestructMission(planet, missionId)){
+                        hoveredMission = null;
+                        dlg.hide();
+                        if(selected != null){
+                            updateSelected();
+                        }
+                    }
+                }
+            );
+        }).size(btnW, 64f).disabled(b ->
+            (net != null && net.isConnectedClient())
+                || SectorTroopAirliftManager.get().findActiveMission(planet, missionId) == null
+        );
+
+        Table rosterTable = new Table();
+        final int[] lastLivingSnapshot = {-1};
+
+        Runnable rebuildRoster = () -> {
+            rosterTable.clearChildren();
+            rosterTable.top().left().defaults().left().growX().padBottom(4f);
+            TroopAirliftMission live = SectorTroopAirliftManager.get().findActiveMission(planet, missionId);
+            if(live == null){
+                rosterTable.add("[lightgray]该编队已抵达目标或已失效。").pad(4f).row();
+                lastLivingSnapshot[0] = -2;
+                return;
+            }
+
+            java.util.LinkedHashMap<String, MissionUnitGroup> groups = new java.util.LinkedHashMap<String, MissionUnitGroup>();
+            int deadCount = 0;
+            for(int i = 0; i < live.units.size(); i++){
+                TroopUnitSnapshot u = live.units.get(i);
+                if(!u.alive){
+                    deadCount++;
+                    continue;
+                }
+                String key = u.unitTypeName == null ? "" : u.unitTypeName;
+                MissionUnitGroup g = groups.get(key);
+                if(g == null){
+                    g = new MissionUnitGroup();
+                    g.typeName = key;
+                    g.tier = u.tier;
+                    groups.put(key, g);
+                }
+                g.count++;
+                g.totalCp += u.commandPoints;
+                g.hpSum += u.health;
+                g.maxHpSum += Math.max(1f, u.maxHealth);
+                if(u.healthRatio() < 0.99f){
+                    g.damagedCount++;
                 }
             }
-        }).width(480f).maxHeight(520f);
+
+            java.util.ArrayList<MissionUnitGroup> sorted = new java.util.ArrayList<MissionUnitGroup>(groups.values());
+            java.util.Collections.sort(sorted, new java.util.Comparator<MissionUnitGroup>(){
+                @Override
+                public int compare(MissionUnitGroup a, MissionUnitGroup b){
+                    if(b.tier != a.tier) return b.tier - a.tier;
+                    return b.count - a.count;
+                }
+            });
+
+            if(sorted.isEmpty()){
+                rosterTable.add("[scarlet]编队已无存活兵员。").pad(4f).row();
+            }else{
+                for(int i = 0; i < sorted.size(); i++){
+                    MissionUnitGroup g = sorted.get(i);
+                    UnitType ut = content.unit(g.typeName);
+                    String name = ut != null ? ut.localizedName : g.typeName;
+                    String tierTag = g.tier <= 0 ? "核心机" : ("T" + g.tier);
+                    int hpPct = g.maxHpSum > 0f ? Math.round((g.hpSum / g.maxHpSum) * 100f) : 100;
+                    String dmgStr = g.damagedCount > 0 ? ("  [scarlet]血量 " + hpPct + "%[]") : "";
+
+                    rosterTable.table(row -> {
+                        row.left();
+                        if(ut != null && ut.uiIcon != null){
+                            row.image(ut.uiIcon).scaling(Scaling.fit).size(24f).padRight(8f);
+                        }else{
+                            row.image(Icon.units).size(22f).padRight(8f);
+                        }
+                        row.add("[white]" + name + "[] [lightgray](" + tierTag + ")[]").left().growX();
+                        row.add("[accent]×" + g.count + "[]  [lightgray]" + g.totalCp + "点[]" + dmgStr).right();
+                    }).growX().padTop(2f).padBottom(2f).row();
+                }
+            }
+
+            if(deadCount > 0){
+                rosterTable.add("[scarlet]途中被防空击落：" + deadCount + " 台").padTop(4f).row();
+            }
+            lastLivingSnapshot[0] = live.livingUnitCount();
+        };
+
+        dlg.cont.table(root -> {
+            root.top().left().defaults().left().growX().padBottom(8f);
+
+            // Card 1: Route origin/destination & live remaining flight time
+            root.table(Tex.button, routeCard -> {
+                routeCard.left().defaults().left().pad(3f);
+                routeCard.add("航线：[accent]" + fromName + "[]  →  [accent]" + toName + "[]").row();
+                routeCard.add("方式：" + modeLabel + "  [lightgray](" + mission.hops() + " 跳)").row();
+                routeCard.label(() -> {
+                    TroopAirliftMission live = SectorTroopAirliftManager.get().findActiveMission(planet, missionId);
+                    if(live == null) return "剩余航行时间：[lightgray]已抵达或已销毁";
+                    int rem = Math.max(0, (int)Math.ceil(live.remainingSeconds()));
+                    int pct = Math.min(100, Math.max(0, Math.round(live.progress() * 100f)));
+                    return "剩余航行时间：[accent]" + formatFlightSeconds(rem) + "[]  [lightgray](" + pct + "%)";
+                }).row();
+            }).growX().row();
+
+            // Card 2: Troop details (grouped roster)
+            root.table(Tex.button, troopCard -> {
+                troopCard.left().defaults().left().growX().pad(3f);
+                troopCard.label(() -> {
+                    TroopAirliftMission live = SectorTroopAirliftManager.get().findActiveMission(planet, missionId);
+                    if(live == null) return "[accent]兵员详情[]  [lightgray](无存活记录)";
+                    return "[accent]兵员详情[]  [lightgray](存活 " + live.livingUnitCount() + " 台 / " + live.livingCp() + " 点)";
+                }).row();
+                troopCard.image().color(Pal.gray).fillX().height(1f).padTop(2f).padBottom(4f).row();
+                troopCard.pane(rosterTable).growX().maxHeight(240f).scrollX(false).row();
+            }).growX().row();
+        }).width(contentW);
+
+        rebuildRoster.run();
+        dlg.update(() -> {
+            TroopAirliftMission live = SectorTroopAirliftManager.get().findActiveMission(planet, missionId);
+            int curLiving = live == null ? -2 : live.livingUnitCount();
+            if(curLiving != lastLivingSnapshot[0]){
+                rebuildRoster.run();
+            }
+        });
+
         dlg.show();
     }
 

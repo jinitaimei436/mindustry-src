@@ -68,7 +68,8 @@ public class SectorPowerGridManager{
                 if(state.hasSector() && state.getSector().hasBase() && !hasHub(state.getSector())){
                     captureLiveLocalPower(state.getSector());
                 }
-                saveIfDirty(true);
+                // Write into Core.settings in memory; Universe's SaveWriteEvent listener performs the single manualSave() flush.
+                saveIfDirty(false);
             }
         });
 
@@ -175,13 +176,27 @@ public class SectorPowerGridManager{
             return null;
         }
         Team defaultTeam = state.rules.defaultTeam;
-        Seq<Building> hubs = defaultTeam.data().getBuildings(Blocks.surgeSectorPowerHub);
+        Teams.TeamData teamData = defaultTeam.data();
+        Seq<Building> hubs = teamData.getBuildings(Blocks.surgeSectorPowerHub);
         if(hubs != null && hubs.size > 0){
             for(int i = 0; i < hubs.size; i++){
                 if(hubs.get(i) instanceof SurgeSectorPowerHubBuild build && build.isValid()){
                     return build;
                 }
             }
+        }
+        // If BlockIndexer has already populated this team's building index, no hub exists in the sector.
+        if(teamData.buildings != null && teamData.buildings.size > 0){
+            return null;
+        }
+        // During WorldLoadEvent before BlockIndexer runs, SurgeSectorPowerHub (update=true) is already registered in Groups.build.
+        if(Groups.build != null && Groups.build.size() > 0){
+            for(Building b : Groups.build){
+                if(b instanceof SurgeSectorPowerHubBuild build && build.team == defaultTeam && build.isValid()){
+                    return build;
+                }
+            }
+            return null;
         }
         if(world != null && world.tiles != null){
             for(Tile tile : world.tiles){
@@ -236,6 +251,10 @@ public class SectorPowerGridManager{
         float cap = 0f;
 
         Seq<Building> builds = state.rules.defaultTeam.data().buildings;
+        // BlockIndexer populates teamData.buildings after Universe's WorldLoadEvent listener; preserve existing snapshot until indexed.
+        if(builds.isEmpty() && existing != null){
+            return existing;
+        }
         for(int i = 0; i < builds.size; i++){
             Building b = builds.get(i);
             if(b == null || !b.isValid() || b.power == null || b.power.graph == null) continue;
@@ -254,8 +273,15 @@ public class SectorPowerGridManager{
             needSec = existing.neededPerSec;
         }
 
-        topo.updateLocalSnapshot(sector.id, prodSec, needSec, stored, cap);
-        dirty = true;
+        boolean snapshotChanged = existing == null
+            || Math.abs(existing.producedPerSec - prodSec) > 0.001f
+            || Math.abs(existing.neededPerSec - needSec) > 0.001f
+            || Math.abs(existing.batteryStored - stored) > 0.001f
+            || Math.abs(existing.batteryCapacity - cap) > 0.001f;
+        if(snapshotChanged){
+            topo.updateLocalSnapshot(sector.id, prodSec, needSec, stored, cap);
+            dirty = true;
+        }
         return topo.getLocalSnapshot(sector.id);
     }
 
