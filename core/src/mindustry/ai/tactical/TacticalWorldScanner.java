@@ -1,0 +1,377 @@
+package mindustry.ai.tactical;
+
+import arc.struct.*;
+import mindustry.ai.types.*;
+import mindustry.content.*;
+import mindustry.entities.bullet.*;
+import mindustry.game.*;
+import mindustry.game.Teams.*;
+import mindustry.game.logistics.*;
+import mindustry.game.troops.*;
+import mindustry.gen.*;
+import mindustry.world.*;
+import mindustry.world.blocks.*;
+import mindustry.world.blocks.campaign.*;
+import mindustry.world.blocks.defense.*;
+import mindustry.world.blocks.defense.turrets.*;
+import mindustry.world.blocks.distribution.*;
+import mindustry.world.blocks.power.*;
+import mindustry.world.blocks.storage.*;
+import mindustry.world.blocks.units.*;
+
+import static mindustry.Vars.*;
+
+/**
+ * Time-sliced world perception scanner feeding {@link TacticalFieldGrid} for an AI team.
+ *
+ * Spreads terrain passability, hostile building/turret threat rasterization, and living hostile
+ * unit scanning across a 30-frame (~0.5s) cycle, committing atomically via double-buffering so
+ * single-frame CPU time stays well within the 1.5ms Android budget.
+ *
+ * Strictly compatible with Android minSdk = 21.
+ */
+public class TacticalWorldScanner{
+    /** Target refresh cadence in ticks (~0.5 seconds at 60 FPS). */
+    public static final int SCAN_INTERVAL_FRAMES = 30;
+    /** Coarse terrain rows scanned per tick during the TERRAIN phase. */
+    private static final int TERRAIN_ROWS_PER_FRAME = 4;
+    /** Hostile buildings evaluated per tick during the BUILDINGS phase. */
+    private static final int BUILDINGS_PER_FRAME = 28;
+    /** Exponential casualty decay factor applied once per completed 0.5s scan cycle. */
+    public static final float CASUALTY_DECAY_PER_CYCLE = 0.965f;
+
+    private enum ScanPhase{
+        IDLE,
+        TERRAIN,
+        BUILDINGS,
+        UNITS
+    }
+
+    private final Team aiTeam;
+    private final TacticalFieldGrid grid;
+
+    private ScanPhase phase = ScanPhase.IDLE;
+    private int framesUntilNextScan = 0;
+
+    // Cursors for sliced iteration (zero per-frame allocations)
+    private int terrainRowCursor = 0;
+    private final Seq<TeamData> hostileTeamRefs = new Seq<>(false, 4);
+    private int hostileTeamIdx = 0;
+    private int buildingCursor = 0;
+
+    public TacticalWorldScanner(Team aiTeam, TacticalFieldGrid grid){
+        this.aiTeam = aiTeam;
+        this.grid = grid;
+    }
+
+    public TacticalFieldGrid getGrid(){
+        return grid;
+    }
+
+    public void reset(){
+        phase = ScanPhase.IDLE;
+        framesUntilNextScan = 0;
+        terrainRowCursor = 0;
+        hostileTeamRefs.clear();
+        hostileTeamIdx = 0;
+        buildingCursor = 0;
+        grid.clearAll();
+    }
+
+    /** Advances the time-sliced scan state machine by one frame. */
+    public void update(){
+        if(world == null || world.width() <= 0 || world.height() <= 0) return;
+
+        if(grid.getTileWidth() != world.width() || grid.getTileHeight() != world.height()){
+            grid.resize(world.width(), world.height());
+            phase = ScanPhase.IDLE;
+            framesUntilNextScan = 0;
+        }
+
+        switch(phase){
+            case IDLE:
+                if(framesUntilNextScan > 0){
+                    framesUntilNextScan--;
+                    return;
+                }
+                beginNewScanCycle();
+                // Immediately process first terrain slice so first snapshot converges faster
+                stepTerrainSlice();
+                break;
+
+            case TERRAIN:
+                stepTerrainSlice();
+                break;
+
+            case BUILDINGS:
+                stepBuildingsSlice();
+                break;
+
+            case UNITS:
+                stepUnitsAndCommit();
+                break;
+        }
+    }
+
+    private void beginNewScanCycle(){
+        grid.beginBackBufferWrite();
+        terrainRowCursor = 0;
+        hostileTeamRefs.clear();
+        hostileTeamIdx = 0;
+        buildingCursor = 0;
+
+        Seq<TeamData> activeTeams = state.teams.getActive();
+        for(int i = 0; i < activeTeams.size; i++){
+            TeamData td = activeTeams.get(i);
+            if(td != null && td.team != aiTeam && td.team != Team.derelict){
+                hostileTeamRefs.add(td);
+            }
+        }
+
+        // Also include defaultTeam even if it currently has zero buildings (coreless survivor hunt)
+        TeamData playerData = state.teams.get(state.rules.defaultTeam);
+        if(playerData != null && playerData.team != aiTeam && !hostileTeamRefs.contains(playerData, true)){
+            hostileTeamRefs.add(playerData);
+        }
+
+        phase = ScanPhase.TERRAIN;
+    }
+
+    private void stepTerrainSlice(){
+        int gw = grid.getGridWidth();
+        int gh = grid.getGridHeight();
+        int mapW = world.width();
+        int mapH = world.height();
+
+        int endRow = Math.min(gh, terrainRowCursor + TERRAIN_ROWS_PER_FRAME);
+        for(int cy = terrainRowCursor; cy < endRow; cy++){
+            int tyStart = cy * TacticalFieldGrid.CELL_TILES;
+            int tyEnd = Math.min(mapH, tyStart + TacticalFieldGrid.CELL_TILES);
+
+            for(int cx = 0; cx < gw; cx++){
+                int txStart = cx * TacticalFieldGrid.CELL_TILES;
+                int txEnd = Math.min(mapW, txStart + TacticalFieldGrid.CELL_TILES);
+
+                int totalTiles = 0;
+                int groundPass = 0;
+                int hoverPass = 0;
+                int legsPass = 0;
+                int navalPass = 0;
+                float hostileWallHp = 0f;
+                boolean hasHostileWall = false;
+
+                for(int ty = tyStart; ty < tyEnd; ty++){
+                    for(int tx = txStart; tx < txEnd; tx++){
+                        Tile tile = world.rawTile(tx, ty);
+                        if(tile == null) continue;
+                        totalTiles++;
+
+                        boolean isDeep = tile.floor().isDeep();
+                        boolean isLiquid = tile.floor().isLiquid;
+                        Building build = tile.build;
+                        boolean solid = tile.solid();
+                        boolean naturalSolid = solid && build == null;
+                        boolean ownTeamSolid = solid && build != null && build.team == aiTeam;
+                        boolean hostileSolid = solid && build != null && build.team != aiTeam && build.team != Team.derelict;
+
+                        if(!isDeep && !naturalSolid && !ownTeamSolid){
+                            groundPass++;
+                        }
+                        if(!naturalSolid && !ownTeamSolid){
+                            hoverPass++;
+                        }
+                        if(!isDeep && (!tile.legSolid() || hostileSolid)){
+                            legsPass++;
+                        }
+                        if(isLiquid && !naturalSolid && !ownTeamSolid){
+                            navalPass++;
+                        }
+
+                        if(hostileSolid){
+                            hasHostileWall = true;
+                            // Divide by footprint tile count so multi-tile blocks aren't over-counted
+                            int area = Math.max(1, build.block.size * build.block.size);
+                            hostileWallHp += build.health / area;
+                        }
+                    }
+                }
+
+                int flags = TacticalDomain.PASS_AIR;
+                if(totalTiles > 0){
+                    // A coarse cell is passable if at least 25% of its tiles are traversable
+                    if(groundPass * 4 >= totalTiles) flags |= TacticalDomain.PASS_GROUND;
+                    if(hoverPass * 4 >= totalTiles) flags |= TacticalDomain.PASS_HOVER;
+                    if(legsPass * 4 >= totalTiles) flags |= TacticalDomain.PASS_LEGS;
+                    if(navalPass * 4 >= totalTiles) flags |= TacticalDomain.PASS_NAVAL;
+                }
+
+                grid.setBackCellFlags(cx, cy, flags);
+                if(hasHostileWall){
+                    // Normalized breach cost so pathfinder prefers open flanks over heavy walls
+                    float breachCost = Math.min(60f, Math.max(2f, hostileWallHp / 150f));
+                    grid.addBackBreachWall(cx, cy, breachCost);
+                }
+            }
+        }
+
+        terrainRowCursor = endRow;
+        if(terrainRowCursor >= gh){
+            phase = ScanPhase.BUILDINGS;
+        }
+    }
+
+    private void stepBuildingsSlice(){
+        int processed = 0;
+
+        while(hostileTeamIdx < hostileTeamRefs.size && processed < BUILDINGS_PER_FRAME){
+            TeamData td = hostileTeamRefs.get(hostileTeamIdx);
+            Seq<Building> buildings = td.buildings;
+
+            if(buildings == null || buildingCursor >= buildings.size){
+                hostileTeamIdx++;
+                buildingCursor = 0;
+                continue;
+            }
+
+            Building b = buildings.get(buildingCursor++);
+            processed++;
+
+            if(b == null || !b.isValid() || b.team == aiTeam || b.team == Team.derelict){
+                continue;
+            }
+
+            stampBuildingThreat(b);
+            float value = evaluateBuildingTargetValue(b);
+            if(value > 0f){
+                grid.addBackTargetValue(b.x, b.y, value);
+            }
+        }
+
+        if(hostileTeamIdx >= hostileTeamRefs.size){
+            phase = ScanPhase.UNITS;
+        }
+    }
+
+    private void stepUnitsAndCommit(){
+        // Scan living hostile units (ensures targets exist even when player is coreless / buildingless)
+        Groups.unit.each(u -> {
+            if(u == null || u.dead || u.team == aiTeam || u.team == Team.derelict) return;
+            if(u.controller() instanceof MissileAI) return;
+
+            // Stamp living combat unit DPS threat so flanking squads don't walk into mobile player armies
+            if(u.type != null && u.type.hasWeapons() && u.type.canAttack){
+                float dps = Math.min(1200f, Math.max(0f, u.type.estimateDps()));
+                if(dps > 0.5f){
+                    float range = Math.max(48f, u.range());
+                    float gDps = u.type.targetGround ? dps : 0f;
+                    float aDps = u.type.targetAir ? dps : 0f;
+                    grid.stampBackThreatCircle(u.x, u.y, range, gDps, aDps, false, false);
+                }
+            }
+
+            // Stamp survivor target value scaled by unit tier (fallback 10f for non-tiered core ships)
+            int tier = u.type != null ? SectorTroopAirliftManager.classifyUnitTier(u.type) : 0;
+            float val = TacticalFieldGrid.unitTierTargetValue(tier);
+            if(val <= 0f){
+                val = 10f;
+            }
+            grid.addBackTargetValue(u.x, u.y, val);
+        });
+
+        grid.commitBackBuffer();
+        grid.decayCasualties(CASUALTY_DECAY_PER_CYCLE);
+
+        hostileTeamRefs.clear();
+        framesUntilNextScan = SCAN_INTERVAL_FRAMES;
+        phase = ScanPhase.IDLE;
+    }
+
+    private void stampBuildingThreat(Building b){
+        if(b instanceof Turret.TurretBuild){
+            Turret.TurretBuild tb = (Turret.TurretBuild)b;
+            // Unpowered or out-of-ammo turrets contribute ZERO threat (exploits logistics weaknesses)
+            if(!tb.hasAmmo() || tb.efficiency <= 0.01f) return;
+
+            Turret turret = (Turret)tb.block;
+            float dps = tb.estimateDps();
+            if(dps <= 0.01f) return;
+
+            float range = tb.range();
+            BulletType ammo = tb.peekAmmo();
+            boolean isAoe = ammo != null && ammo.splashDamageRadius > TacticalFieldGrid.AOE_SPLASH_RADIUS_THRESHOLD;
+
+            float gDps = turret.targetGround ? dps : 0f;
+            float aDps = turret.targetAir ? dps : 0f;
+            grid.stampBackThreatCircle(
+                tb.x, tb.y, range,
+                gDps, aDps,
+                isAoe && turret.targetGround,
+                isAoe && turret.targetAir
+            );
+        }else if(b instanceof TractorBeamTurret.TractorBeamBuild){
+            TractorBeamTurret.TractorBeamBuild tbb = (TractorBeamTurret.TractorBeamBuild)b;
+            if(tbb.efficiency <= 0.02f) return;
+
+            TractorBeamTurret tbt = (TractorBeamTurret)tbb.block;
+            float dps = Math.max(15f, tbt.damage * 60f * tbb.efficiency);
+            float range = tbb.range();
+
+            float gDps = tbt.targetGround ? dps : 0f;
+            float aDps = tbt.targetAir ? dps : 0f;
+            grid.stampBackThreatCircle(tbb.x, tbb.y, range, gDps, aDps, false, false);
+        }
+    }
+
+    /** Evaluates strategic target weight for both vanilla and fork-custom buildings. */
+    public static float evaluateBuildingTargetValue(Building b){
+        if(b == null || b.block == null) return 0f;
+
+        if(b instanceof ConstructBlock.ConstructBuild){
+            ConstructBlock.ConstructBuild cb = (ConstructBlock.ConstructBuild)b;
+            boolean coreConstruction = cb.current instanceof CoreBlock
+                || cb.previous instanceof CoreBlock
+                || (cb.tile != null && cb.tile.floor() != null
+                    && (cb.tile.floor().allowCorePlacement || cb.tile.floor() == Blocks.coreZone));
+            return coreConstruction ? TacticalFieldGrid.VALUE_CONSTRUCTING_CORE : 0f;
+        }
+
+        Block block = b.block;
+        if(block instanceof CoreBlock){
+            return TacticalFieldGrid.VALUE_CORE;
+        }
+        if(block instanceof SurgeSectorPowerHub){
+            return TacticalFieldGrid.VALUE_POWER_HUB;
+        }
+        if(block instanceof NuclearReactor || block instanceof ImpactReactor){
+            return TacticalFieldGrid.VALUE_REACTOR;
+        }
+        if(block instanceof TroopLaunchPad){
+            return TacticalFieldGrid.VALUE_TROOP_LAUNCH_PAD;
+        }
+        if(block instanceof SectorConveyorPort){
+            SectorConveyorPort port = (SectorConveyorPort)block;
+            return port.portTier == SectorConveyorMath.TIER_SENIOR
+                ? TacticalFieldGrid.VALUE_ADVANCED_CONVEYOR_PORT
+                : TacticalFieldGrid.VALUE_BASIC_CONVEYOR_PORT;
+        }
+        if(block instanceof PowerGenerator){
+            return TacticalFieldGrid.VALUE_GENERATOR;
+        }
+        if(block instanceof LaunchPad){
+            return TacticalFieldGrid.VALUE_LAUNCH_PAD;
+        }
+        if(block instanceof MendProjector
+            || block instanceof ForceProjector
+            || block instanceof OverdriveProjector
+            || block instanceof RegenProjector
+            || block instanceof RepairTurret
+            || block instanceof RepairTower){
+            return TacticalFieldGrid.VALUE_SUPPORT_DEFENSE;
+        }
+        if(block instanceof UnitFactory || block instanceof Reconstructor){
+            return TacticalFieldGrid.VALUE_UNIT_FACTORY;
+        }
+
+        return 0f;
+    }
+}

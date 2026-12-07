@@ -550,7 +550,7 @@ public class UnitType extends UnlockableContent implements Senseable{
     }
 
     public UnitController createController(Unit unit){
-        return controller.get(unit);
+        return mindustry.ai.tactical.TacticalAIControllerHub.get().maybeWrapController(unit, controller.get(unit));
     }
 
     public Unit create(Team team){

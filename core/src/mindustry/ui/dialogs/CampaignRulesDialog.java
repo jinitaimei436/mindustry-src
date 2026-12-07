@@ -5,6 +5,7 @@ import arc.func.*;
 import arc.scene.ui.*;
 import arc.scene.ui.layout.*;
 import mindustry.*;
+import mindustry.content.*;
 import mindustry.game.*;
 import mindustry.game.coop.*;
 import mindustry.gen.*;
@@ -76,7 +77,21 @@ public class CampaignRulesDialog extends BaseDialog{
             check("@rules.pauseDisabled", b -> rules.pauseDisabled = b, () -> rules.pauseDisabled);
 
             if(planet.showRtsAIRule){
-                check("@rules.rtsai.campaign", b -> rules.rtsAI = b, () -> rules.rtsAI);
+                check("@rules.rtsai.campaign", b -> {
+                    rules.rtsAI = b;
+                    if(b){
+                        rules.experimentalTacticalAI = false;
+                    }
+                }, () -> rules.rtsAI);
+            }
+
+            if(planet == Planets.serpulo){
+                check("实验性AI", "仅限赛普罗：启用类人战术敌军AI（动态态势感知、编队加权绕后、集火与残局围猎）。开启时强制关闭 RTS AI。", b -> {
+                    rules.experimentalTacticalAI = b;
+                    if(b){
+                        rules.rtsAI = false;
+                    }
+                }, () -> rules.experimentalTacticalAI);
             }
 
             if(!planet.clearSectorOnLose){
@@ -115,14 +130,29 @@ public class CampaignRulesDialog extends BaseDialog{
     }
 
     void check(String text, Boolc cons, Boolp prov){
-        check(text, cons, prov, () -> true);
+        check(text, null, cons, prov, () -> true);
+    }
+
+    void check(String text, String tooltipText, Boolc cons, Boolp prov){
+        check(text, tooltipText, cons, prov, () -> true);
     }
 
     void check(String text, Boolc cons, Boolp prov, Boolp condition){
-        String infoText = text.substring(1) + ".info";
-        var cell = current.check(text, cons).checked(prov.get()).update(a -> a.setDisabled(!condition.get()));
-        if(Core.bundle.has(infoText)){
-            cell.tooltip(text + ".info");
+        check(text, null, cons, prov, condition);
+    }
+
+    void check(String text, String tooltipText, Boolc cons, Boolp prov, Boolp condition){
+        var cell = current.check(text, cons).checked(prov.get()).update(a -> {
+            a.setDisabled(!condition.get());
+            a.setChecked(prov.get());
+        });
+        if(tooltipText != null && !tooltipText.isEmpty()){
+            cell.tooltip(tooltipText);
+        }else if(text != null && text.startsWith("@")){
+            String infoText = text.substring(1) + ".info";
+            if(Core.bundle.has(infoText)){
+                cell.tooltip(text + ".info");
+            }
         }
         cell.get().left();
         current.row();

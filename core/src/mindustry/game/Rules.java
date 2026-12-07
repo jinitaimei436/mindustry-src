@@ -253,6 +253,8 @@ public class Rules{
     public boolean slowCombatPace = true;
     /** Internal guard ensuring waveSpacing scaling is applied idempotently across reloads. */
     public boolean slowCombatPaceApplied = false;
+    /** Serpulo-only experimental human-like enemy tactical AI (mutually exclusive with waveTeam rtsAi). */
+    public boolean experimentalTacticalAi = false;
 
     /** Applies or reverts v1.6 slow combat pace rule multipliers idempotently. */
     public void applyCombatPace(){

@@ -1,6 +1,7 @@
 package mindustry.game;
 
 import mindustry.*;
+import mindustry.content.*;
 import mindustry.gen.*;
 import mindustry.type.*;
 
@@ -12,6 +13,8 @@ public class CampaignRules{
     public boolean randomWaveAI;
     public boolean legacyLaunchPads;
     public boolean rtsAI;
+    /** Serpulo-only experimental tactical enemy AI; enabling forces rtsAI off. */
+    public boolean experimentalTacticalAI;
     public boolean clearSectorOnLose;
     public boolean pauseDisabled;
     /** Retained for save JSON backward compatibility; real-time global settlement is always active. */
@@ -26,20 +29,32 @@ public class CampaignRules{
         rules.objectiveTimerMultiplier = difficulty.waveTimeMultiplier;
         rules.slowCombatPace = slowCombatPace;
         rules.applyCombatPace();
-        if(planet.showRtsAIRule){
-            boolean enabled = rtsAI && rules.attackMode; //if attackMode becomes false (waves enabled), turn off RTS AI
-            boolean swapped = rules.teams.get(rules.waveTeam).rtsAi != enabled;
+
+        boolean isSerpulo = planet != null && planet == Planets.serpulo;
+        if(isSerpulo && experimentalTacticalAI){
+            rtsAI = false;
+        }
+        boolean expEnabled = isSerpulo && experimentalTacticalAI;
+        boolean expSwapped = rules.experimentalTacticalAi != expEnabled;
+        rules.experimentalTacticalAi = expEnabled;
+
+        boolean rtsSwapped = false;
+        if(planet != null && planet.showRtsAIRule){
+            boolean enabled = !expEnabled && rtsAI && rules.attackMode; //if attackMode becomes false (waves enabled) or experimental AI is enabled, turn off RTS AI
+            rtsSwapped = rules.teams.get(rules.waveTeam).rtsAi != enabled;
 
             rules.teams.get(rules.waveTeam).rtsAi = enabled;
             rules.teams.get(rules.waveTeam).rtsMaxSquad = 15;
+        }else if(expEnabled){
+            rules.teams.get(rules.waveTeam).rtsAi = false;
+        }
 
-            if(swapped && Vars.state.isGame()){
-                Groups.unit.each(u -> {
-                    if(u.team == rules.waveTeam && !u.isPlayer()){
-                        u.resetController();
-                    }
-                });
-            }
+        if((rtsSwapped || expSwapped) && Vars.state != null && Vars.state.isGame()){
+            Groups.unit.each(u -> {
+                if(u.team != rules.defaultTeam && u.team != Team.derelict && !u.isPlayer()){
+                    u.resetController();
+                }
+            });
         }
         rules.teams.get(rules.waveTeam).blockHealthMultiplier = difficulty.enemyHealthMultiplier;
         rules.teams.get(rules.waveTeam).unitHealthMultiplier = difficulty.enemyHealthMultiplier;

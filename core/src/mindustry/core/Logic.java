@@ -610,6 +610,8 @@ public class Logic implements ApplicationListener{
                             }
                         }
                     }
+
+                    mindustry.ai.tactical.TacticalAIControllerHub.get().update();
                 }
 
                 if(!state.isEditor()){

@@ -1,0 +1,442 @@
+package mindustry.ai.tactical;
+
+import java.util.*;
+
+/**
+ * Layer 1: Pure-Java 4x4 downsampled tactical battlefield perception grid.
+ *
+ * Uses preallocated front/back primitive buffers so world scanning can be sliced across
+ * multiple frames without exposing half-built heatmaps or allocating per-frame garbage.
+ *
+ * Strictly compatible with Android minSdk = 21 (no API 24+ collection or math helpers).
+ */
+public class TacticalFieldGrid{
+    /** Number of Mindustry tiles per coarse tactical cell side (4x4 tiles = 32x32 world units). */
+    public static final int CELL_TILES = 4;
+    /** World units per tile in Mindustry (Vars.tilesize = 8). */
+    public static final float TILE_SIZE = 8f;
+    /** World units per coarse tactical cell side. */
+    public static final float CELL_WORLD_SIZE = CELL_TILES * TILE_SIZE;
+
+    /** Strategic high-value target weights (shared with world scanner & M2 commander). */
+    public static final float VALUE_CONSTRUCTING_CORE = 160f;
+    public static final float VALUE_POWER_HUB = 130f;
+    public static final float VALUE_CORE = 130f;
+    public static final float VALUE_REACTOR = 105f;
+    public static final float VALUE_GENERATOR = 85f;
+    public static final float VALUE_TROOP_LAUNCH_PAD = 90f;
+    public static final float VALUE_ADVANCED_CONVEYOR_PORT = 88f;
+    public static final float VALUE_LAUNCH_PAD = 80f;
+    public static final float VALUE_SUPPORT_DEFENSE = 70f;
+    public static final float VALUE_BASIC_CONVEYOR_PORT = 65f;
+    public static final float VALUE_UNIT_FACTORY = 55f;
+
+    /** Splash radius threshold (world units) above which a turret flags AOE spread hazard. */
+    public static final float AOE_SPLASH_RADIUS_THRESHOLD = 16f;
+
+    private int tileWidth;
+    private int tileHeight;
+    private int gridWidth;
+    private int gridHeight;
+    private int cellCount;
+
+    // Front (read-only snapshot for pathfinder, commander, and unit micro)
+    private float[] frontGroundThreat = new float[0];
+    private float[] frontAirThreat = new float[0];
+    private float[] frontTargetValue = new float[0];
+    private float[] frontBreachCost = new float[0];
+    private byte[] frontAoeHazard = new byte[0];
+    private byte[] frontCellFlags = new byte[0];
+
+    // Back (incrementally written during time-sliced refresh, swapped on commit)
+    private float[] backGroundThreat = new float[0];
+    private float[] backAirThreat = new float[0];
+    private float[] backTargetValue = new float[0];
+    private float[] backBreachCost = new float[0];
+    private byte[] backAoeHazard = new byte[0];
+    private byte[] backCellFlags = new byte[0];
+
+    /** Persistent meat-grinder casualty memory grid (exponentially decayed over time). */
+    private float[] casualtyMemory = new float[0];
+
+    private int revision = 0;
+    private boolean hasCommittedSnapshot = false;
+
+    /**
+     * Ensures all buffers match the given map tile dimensions.
+     * Reuses existing arrays when capacity is sufficient to avoid GC churn.
+     */
+    public void resize(int mapTileWidth, int mapTileHeight){
+        int safeW = Math.max(1, mapTileWidth);
+        int safeH = Math.max(1, mapTileHeight);
+        int gw = (safeW + CELL_TILES - 1) / CELL_TILES;
+        int gh = (safeH + CELL_TILES - 1) / CELL_TILES;
+        int needed = gw * gh;
+
+        this.tileWidth = safeW;
+        this.tileHeight = safeH;
+        this.gridWidth = gw;
+        this.gridHeight = gh;
+        this.cellCount = needed;
+
+        if(frontGroundThreat.length < needed){
+            frontGroundThreat = new float[needed];
+            frontAirThreat = new float[needed];
+            frontTargetValue = new float[needed];
+            frontBreachCost = new float[needed];
+            frontAoeHazard = new byte[needed];
+            frontCellFlags = new byte[needed];
+
+            backGroundThreat = new float[needed];
+            backAirThreat = new float[needed];
+            backTargetValue = new float[needed];
+            backBreachCost = new float[needed];
+            backAoeHazard = new byte[needed];
+            backCellFlags = new byte[needed];
+
+            casualtyMemory = new float[needed];
+        }
+
+        clearAll();
+    }
+
+    /** Clears both front/back buffers and casualty memory (used on map load / reset). */
+    public void clearAll(){
+        if(cellCount <= 0) return;
+        Arrays.fill(frontGroundThreat, 0, cellCount, 0f);
+        Arrays.fill(frontAirThreat, 0, cellCount, 0f);
+        Arrays.fill(frontTargetValue, 0, cellCount, 0f);
+        Arrays.fill(frontBreachCost, 0, cellCount, 0f);
+        Arrays.fill(frontAoeHazard, 0, cellCount, TacticalDomain.AOE_NONE);
+        Arrays.fill(frontCellFlags, 0, cellCount, (byte)TacticalDomain.PASS_AIR);
+
+        Arrays.fill(backGroundThreat, 0, cellCount, 0f);
+        Arrays.fill(backAirThreat, 0, cellCount, 0f);
+        Arrays.fill(backTargetValue, 0, cellCount, 0f);
+        Arrays.fill(backBreachCost, 0, cellCount, 0f);
+        Arrays.fill(backAoeHazard, 0, cellCount, TacticalDomain.AOE_NONE);
+        Arrays.fill(backCellFlags, 0, cellCount, (byte)TacticalDomain.PASS_AIR);
+
+        Arrays.fill(casualtyMemory, 0, cellCount, 0f);
+        revision = 0;
+        hasCommittedSnapshot = false;
+    }
+
+    /** Prepares the back buffer for a fresh time-sliced world scan. */
+    public void beginBackBufferWrite(){
+        if(cellCount <= 0) return;
+        Arrays.fill(backGroundThreat, 0, cellCount, 0f);
+        Arrays.fill(backAirThreat, 0, cellCount, 0f);
+        Arrays.fill(backTargetValue, 0, cellCount, 0f);
+        Arrays.fill(backBreachCost, 0, cellCount, 0f);
+        Arrays.fill(backAoeHazard, 0, cellCount, TacticalDomain.AOE_NONE);
+        Arrays.fill(backCellFlags, 0, cellCount, (byte)TacticalDomain.PASS_AIR);
+    }
+
+    /** Swaps front and back buffers in O(1) after a complete refresh cycle finishes. */
+    public void commitBackBuffer(){
+        float[] tmpF;
+        byte[] tmpB;
+
+        tmpF = frontGroundThreat; frontGroundThreat = backGroundThreat; backGroundThreat = tmpF;
+        tmpF = frontAirThreat; frontAirThreat = backAirThreat; backAirThreat = tmpF;
+        tmpF = frontTargetValue; frontTargetValue = backTargetValue; backTargetValue = tmpF;
+        tmpF = frontBreachCost; frontBreachCost = backBreachCost; backBreachCost = tmpF;
+        tmpB = frontAoeHazard; frontAoeHazard = backAoeHazard; backAoeHazard = tmpB;
+        tmpB = frontCellFlags; frontCellFlags = backCellFlags; backCellFlags = tmpB;
+
+        revision++;
+        hasCommittedSnapshot = true;
+    }
+
+    // ==================== BACK-BUFFER WRITE APIS ====================
+
+    /** Sets coarse cell passability & wall flags directly in the back buffer. */
+    public void setBackCellFlags(int cx, int cy, int flags){
+        if(!inBounds(cx, cy)) return;
+        backCellFlags[idx(cx, cy)] = (byte)(flags | TacticalDomain.PASS_AIR);
+    }
+
+    /** Sets breach cost (scaled from hostile building HP) for a coarse cell in the back buffer. */
+    public void setBackBreachCost(int cx, int cy, float cost){
+        if(!inBounds(cx, cy)) return;
+        backBreachCost[idx(cx, cy)] = Math.max(0f, cost);
+    }
+
+    /** Adds breach cost to a coarse cell and marks the hostile wall bit in the back buffer. */
+    public void addBackBreachWall(int cx, int cy, float extraCost){
+        if(!inBounds(cx, cy) || extraCost <= 0f) return;
+        int i = idx(cx, cy);
+        backBreachCost[i] += extraCost;
+        backCellFlags[i] = (byte)((backCellFlags[i] & 0xFF) | TacticalDomain.FLAG_HOSTILE_WALL);
+    }
+
+    /**
+     * Rasterizes a turret or combat unit's effective threat disc into the back buffer.
+     * Adds a 1-cell safety buffer beyond {@code worldRange} so pathfinding naturally hugs
+     * outside real firing range, with mild center-weighted falloff.
+     */
+    public void stampBackThreatCircle(
+        float worldX,
+        float worldY,
+        float worldRange,
+        float groundDps,
+        float airDps,
+        boolean groundAoe,
+        boolean airAoe
+    ){
+        if(cellCount <= 0) return;
+        if(groundDps <= 0.001f && airDps <= 0.001f) return;
+
+        float effectiveRange = Math.max(CELL_WORLD_SIZE, worldRange + CELL_WORLD_SIZE);
+        float radiusCells = effectiveRange / CELL_WORLD_SIZE;
+        int centerCx = worldToCellX(worldX);
+        int centerCy = worldToCellY(worldY);
+        int span = (int)Math.ceil(radiusCells);
+
+        int minX = Math.max(0, centerCx - span);
+        int maxX = Math.min(gridWidth - 1, centerCx + span);
+        int minY = Math.max(0, centerCy - span);
+        int maxY = Math.min(gridHeight - 1, centerCy + span);
+
+        float invRange = 1f / effectiveRange;
+        float rangeSq = effectiveRange * effectiveRange;
+        float strictRangeSq = Math.max(CELL_WORLD_SIZE * CELL_WORLD_SIZE, (worldRange + CELL_WORLD_SIZE * 0.5f) * (worldRange + CELL_WORLD_SIZE * 0.5f));
+        byte aoeBits = (byte)((groundAoe ? TacticalDomain.AOE_GROUND : 0) | (airAoe ? TacticalDomain.AOE_AIR : 0));
+
+        for(int cy = minY; cy <= maxY; cy++){
+            float wy = cellToWorldY(cy);
+            float dy = wy - worldY;
+            float dySq = dy * dy;
+            int rowBase = cy * gridWidth;
+
+            for(int cx = minX; cx <= maxX; cx++){
+                float wx = cellToWorldX(cx);
+                float dx = wx - worldX;
+                float dSq = dx * dx + dySq;
+                if(dSq > rangeSq) continue;
+
+                float dist = (float)Math.sqrt(dSq);
+                // Smooth falloff: 1.0 at center -> 0.55 at range edge so outer graze is cheaper than dead center
+                float weight = 0.55f + 0.45f * Math.max(0f, 1f - dist * invRange);
+                int i = rowBase + cx;
+
+                if(groundDps > 0.001f){
+                    backGroundThreat[i] += groundDps * weight;
+                }
+                if(airDps > 0.001f){
+                    backAirThreat[i] += airDps * weight;
+                }
+                if(aoeBits != 0 && dSq <= strictRangeSq){
+                    backAoeHazard[i] = (byte)((backAoeHazard[i] & 0xFF) | (aoeBits & 0xFF));
+                }
+            }
+        }
+    }
+
+    /** Adds strategic high-value target weight at the given world coordinate in the back buffer. */
+    public void addBackTargetValue(float worldX, float worldY, float value){
+        if(cellCount <= 0 || value <= 0f) return;
+        int cx = worldToCellX(worldX);
+        int cy = worldToCellY(worldY);
+        if(inBounds(cx, cy)){
+            backTargetValue[idx(cx, cy)] += value;
+        }
+    }
+
+    /** Pure helper mapping unit tier (T0..T5) to strategic target value for survivor hunting. */
+    public static float unitTierTargetValue(int tier){
+        switch(tier){
+            case 1: return 15f;
+            case 2: return 25f;
+            case 3: return 40f;
+            case 4: return 65f;
+            case 5: return 90f;
+            default: return tier > 5 ? 90f : 0f;
+        }
+    }
+
+    // ==================== CASUALTY MEMORY (LIVE PERSISTENT) ====================
+
+    /**
+     * Records a friendly-to-AI unit death at world coordinates into the casualty memory grid.
+     * Stamps 100% into the death cell and 35% into its 8 neighbors to mark kill zones.
+     */
+    public void recordCasualty(float worldX, float worldY, float penalty){
+        if(cellCount <= 0 || penalty <= 0f) return;
+        int cx = worldToCellX(worldX);
+        int cy = worldToCellY(worldY);
+        if(!inBounds(cx, cy)) return;
+
+        int centerIdx = idx(cx, cy);
+        casualtyMemory[centerIdx] = Math.min(2000f, casualtyMemory[centerIdx] + penalty);
+
+        float neighborPenalty = penalty * 0.35f;
+        for(int dy = -1; dy <= 1; dy++){
+            int ny = cy + dy;
+            if(ny < 0 || ny >= gridHeight) continue;
+            int rowBase = ny * gridWidth;
+            for(int dx = -1; dx <= 1; dx++){
+                if(dx == 0 && dy == 0) continue;
+                int nx = cx + dx;
+                if(nx < 0 || nx >= gridWidth) continue;
+                int ni = rowBase + nx;
+                casualtyMemory[ni] = Math.min(2000f, casualtyMemory[ni] + neighborPenalty);
+            }
+        }
+    }
+
+    /** Exponentially decays casualty memory across the map (e.g. factor = 0.965f every 0.5s). */
+    public void decayCasualties(float factor){
+        if(cellCount <= 0) return;
+        float clamped = Math.max(0f, Math.min(1f, factor));
+        for(int i = 0; i < cellCount; i++){
+            float v = casualtyMemory[i] * clamped;
+            casualtyMemory[i] = v < 0.1f ? 0f : v;
+        }
+    }
+
+    // ==================== FRONT-BUFFER READ APIS ====================
+
+    public int getTileWidth(){
+        return tileWidth;
+    }
+
+    public int getTileHeight(){
+        return tileHeight;
+    }
+
+    public int getGridWidth(){
+        return gridWidth;
+    }
+
+    public int getGridHeight(){
+        return gridHeight;
+    }
+
+    public int getCellCount(){
+        return cellCount;
+    }
+
+    public int getRevision(){
+        return revision;
+    }
+
+    public boolean hasCommittedSnapshot(){
+        return hasCommittedSnapshot;
+    }
+
+    public boolean inBounds(int cx, int cy){
+        return cx >= 0 && cy >= 0 && cx < gridWidth && cy < gridHeight;
+    }
+
+    public int idx(int cx, int cy){
+        return cy * gridWidth + cx;
+    }
+
+    public int worldToCellX(float worldX){
+        if(gridWidth <= 0) return 0;
+        int cx = (int)(worldX / CELL_WORLD_SIZE);
+        return cx < 0 ? 0 : (cx >= gridWidth ? gridWidth - 1 : cx);
+    }
+
+    public int worldToCellY(float worldY){
+        if(gridHeight <= 0) return 0;
+        int cy = (int)(worldY / CELL_WORLD_SIZE);
+        return cy < 0 ? 0 : (cy >= gridHeight ? gridHeight - 1 : cy);
+    }
+
+    public float cellToWorldX(int cx){
+        return (cx + 0.5f) * CELL_WORLD_SIZE;
+    }
+
+    public float cellToWorldY(int cy){
+        return (cy + 0.5f) * CELL_WORLD_SIZE;
+    }
+
+    public float getGroundThreat(int cx, int cy){
+        return inBounds(cx, cy) ? frontGroundThreat[idx(cx, cy)] : 0f;
+    }
+
+    public float getAirThreat(int cx, int cy){
+        return inBounds(cx, cy) ? frontAirThreat[idx(cx, cy)] : 0f;
+    }
+
+    public float getThreatForDomain(TacticalDomain domain, int cx, int cy){
+        if(!inBounds(cx, cy)) return 0f;
+        int i = idx(cx, cy);
+        return domain.usesAirThreat ? frontAirThreat[i] : frontGroundThreat[i];
+    }
+
+    public float getTargetValue(int cx, int cy){
+        return inBounds(cx, cy) ? frontTargetValue[idx(cx, cy)] : 0f;
+    }
+
+    public float getCasualty(int cx, int cy){
+        return inBounds(cx, cy) ? casualtyMemory[idx(cx, cy)] : 0f;
+    }
+
+    public float getBreachCost(int cx, int cy){
+        return inBounds(cx, cy) ? frontBreachCost[idx(cx, cy)] : 0f;
+    }
+
+    public boolean canPass(TacticalDomain domain, int cx, int cy){
+        if(!inBounds(cx, cy)) return false;
+        if(domain == TacticalDomain.AIR) return true;
+        return (frontCellFlags[idx(cx, cy)] & domain.passMask) != 0;
+    }
+
+    public boolean hasHostileWall(int cx, int cy){
+        if(!inBounds(cx, cy)) return false;
+        return (frontCellFlags[idx(cx, cy)] & TacticalDomain.FLAG_HOSTILE_WALL) != 0;
+    }
+
+    /** O(1) lookup for Layer 4 micro: whether world position is inside an active AOE turret zone. */
+    public boolean isAoeHazardAtWorld(float worldX, float worldY, boolean isAirUnit){
+        if(cellCount <= 0) return false;
+        int cx = worldToCellX(worldX);
+        int cy = worldToCellY(worldY);
+        byte mask = frontAoeHazard[idx(cx, cy)];
+        return isAirUnit
+            ? (mask & TacticalDomain.AOE_AIR) != 0
+            : (mask & TacticalDomain.AOE_GROUND) != 0;
+    }
+
+    /**
+     * Scans the committed target value grid and writes the highest-scoring weakpoint cell
+     * ({@code targetValue / (1 + threat * threatWeight + casualty * casualtyWeight)}) into
+     * {@code outCellXY[0..1]}.
+     *
+     * @return the best score (> 0), or 0f if no target exists.
+     */
+    public float findBestWeakpointCell(TacticalDomain domain, float threatWeight, float casualtyWeight, int[] outCellXY){
+        if(cellCount <= 0 || outCellXY == null || outCellXY.length < 2) return 0f;
+        float bestScore = 0f;
+        int bestX = -1;
+        int bestY = -1;
+
+        float[] threatArr = domain.usesAirThreat ? frontAirThreat : frontGroundThreat;
+        for(int cy = 0; cy < gridHeight; cy++){
+            int rowBase = cy * gridWidth;
+            for(int cx = 0; cx < gridWidth; cx++){
+                int i = rowBase + cx;
+                float val = frontTargetValue[i];
+                if(val <= 0.01f) continue;
+
+                float denom = 1f + threatArr[i] * threatWeight + casualtyMemory[i] * casualtyWeight;
+                float score = val / denom;
+                if(score > bestScore){
+                    bestScore = score;
+                    bestX = cx;
+                    bestY = cy;
+                }
+            }
+        }
+
+        if(bestX >= 0){
+            outCellXY[0] = bestX;
+            outCellXY[1] = bestY;
+        }
+        return bestScore;
+    }
+}
