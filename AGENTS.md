@@ -1,0 +1,75 @@
+# AGENTS.md · 仓库导航（接手 AI 必读）
+
+> 本仓库唯一入口。读完这里再决定打开哪个源文件，不要先扫一遍仓库。
+
+## 1. 是什么
+
+Mindustry（Java）fork 的**纯代码镜像**：只有 `core/src` 和 `tests/src`，**无美术资源、无构建配置**
+（美术、AGP/Gradle、版本号由"装包侧"负责，不在本仓库；也**没有 VERSION 文件，不要创建**）。
+877 个 `.java`，约 7.0 MB。默认分支 `main`，上游直接推送，不走 PR。
+
+## 2. 包结构（文件数）
+
+`world`261 · `entities`139 · `ui`84 · `game`49 · `graphics`40 · `logic`36 · `maps`34 · `type`34 ·
+`ai`33 · `editor`28 · `io`28 · `mod`25 · `net`17 · `content`16 · `core`13 · `input`6 · `audio`5 ·
+`async`4 · `ctype`4 · `service`3
+
+## 3. 本 fork 独有功能 → 文件
+
+改这些才需要打开；改上游通用逻辑不用看。
+
+| 功能 | 文件 | 说明 |
+|---|---|---|
+| 战术 AI（M1） | `ai/tactical/` 下 7 个类：`TacticalAIControllerHub`(枢纽/开关)、`TacticalFieldGrid`+`TacticalWorldScanner`(4×4 感知网格，分帧、零 GC)、`TacticalPathSolver`(粗网格 A*，全局每帧 1 次)、`TacticalUnitAI`+`TacticalUnitProfile`+`TacticalDomain`(单位控制包装) | 仅 M1 完成 |
+| 区块传送带 | `game/logistics/SectorConveyorManager`、`SectorConveyorMath`、`world/blocks/distribution/SectorConveyorPort`、`game/strategy/CrossSectorConveyorExtension` | 跨区块物流 |
+| 全局战略 | `game/strategy/GlobalStrategyManager` | 远程档案、跨行星 |
+| 电力枢纽 | `world/blocks/power/SurgeSectorPowerHub` | 注意在 `world/blocks/power/`，不是 `power/` |
+| 兵员发射台 | `world/blocks/campaign/TroopLaunchPad` | 空投/增援 |
+| 对应测试 | `tests/src/test/java/mindustry/game/logistics/SectorConveyorTests`、`.../ai/tactical/TacticalAIM1Tests` | 改动后优先跑 |
+
+## 4. 进行中的工作（不是 bug，别顺手"修好"）
+
+- **战术 AI 只到 M1**：注释自述 M1 仅"包装原生控制器"，M2（编队指挥）、M3（单位微操）未实现，
+  `tacticalControlActive` 恒为 false 是预期。2026-12-07 才推入，**尚未并入构建库、未经 APK 验证**。
+  改它之前先确认自己在哪一层，不要跨层重写。
+- **开发工具**：`mod/DevToolsModBundler.java` 把调试模组以 Base64 内嵌，首启释放到 mods 目录，
+  `Mods.load()` 里有一处 `[DEV_ONLY]` 调用。该文件头列了发布前删除清单（连根目录
+  `_DEV_ONLY_DELETE_BEFORE_RELEASE/`）。**开发期不要动，发布前才删**。
+- `tests:test` 长期有失败用例，属已知状态，不阻塞出包。
+
+## 5. 禁止整份读取的大文件
+
+要查其中的 API，先说清查什么、只读相关片段；整份打开会吃掉大半上下文。
+
+```
+Blocks.java 258K · PlanetDialog.java 164K · UnitTypes.java 153K · InputHandler.java 98K
+Fx.java 97K · LStatements.java 87K · LExecutor.java 85K · UnitType.java 78K
+BuildingComp.java 75K · ControlPathfinder.java 68K
+```
+
+## 6. 编译约束（踩过坑，必须遵守）
+
+1. **禁用** `Comparator.comparingInt/comparing`：R8 后运行期 `NoClassDefFoundError: Comparator$-CC`，改显式 lambda。
+2. lambda 内不要捕获会被重新赋值的局部变量，先取 `final` 快照。
+3. `mindustry.maps.Map` 与 `java.util.Map` 冲突，写 `Map.Entry` 用全限定名。
+4. `Table` 没有 `pad(float)`，内边距用 `margin(...)`。
+5. 新增 import 必须确认该类在本仓库存在，别凭上游版本想象（曾漏 `world.Block`）。
+6. 兼容 minSdk 21，不用 API 24+ 的集合/数学便捷方法。
+
+## 7. 不要碰
+
+`core/build.gradle` 等构建脚本（别加依赖）· `README.md`（约定禁改）· `_DEV_ONLY_DELETE_BEFORE_RELEASE/` ·
+美术资源与图集（不在此库）· 包结构 · 不存在的 `VERSION`。
+
+## 8. 文档
+
+| 文档 | 状态 |
+|---|---|
+| `docs/archive/AI交接文档_v4.1.md` | **部分过时**（对应 v4.1），具体签名/路径以源码为准 |
+| `docs/archive/v3.2版本速率一览图表.md` | 已过时，仅数值参考 |
+| `docs/archive/INDEX.md` | 归档说明 |
+
+## 9. 纪律
+
+先读本文件 → 只开相关文件 → 大文件取片段；不确定的 API 先问，不要猜；输出完整文件而非 diff；
+只写 Java，不碰美术/构建/版本号。
