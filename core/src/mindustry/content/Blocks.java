@@ -2157,6 +2157,8 @@ public class Blocks{
                 Items.silicon, 80,
                 Items.metaglass, 60
             ));
+            //接收端是起始端的配套解锁：科研减半，建造花费不变
+            researchCostMultiplier = 0.5f;
             size = 3;
             health = 480;
             isSender = false;
@@ -2203,6 +2205,8 @@ public class Blocks{
                 Items.silicon, 150,
                 Items.surgeAlloy, 60
             ));
+            //接收端是起始端的配套解锁：科研减半，建造花费不变
+            researchCostMultiplier = 0.5f;
             size = 4;
             health = 1050;
             isSender = false;
