@@ -368,4 +368,65 @@ public class TacticalAIM1Tests{
         assertTrue(ai.isLogicControllable());
         assertTrue(ai instanceof AIController);
     }
+
+    @Test
+    void fieldGridSeparatesMobileAssaultFromStaticTurretsAcrossMultipleCores(){
+        TacticalFieldGrid grid = createOpenGrid(24, 16, TacticalDomain.PASS_GROUND | TacticalDomain.PASS_AIR);
+
+        // Static player turret near AI Core A (4, 8): contributes to ground threat, NOT mobileHostileThreat
+        grid.stampBackThreatCircle(grid.cellToWorldX(6), grid.cellToWorldY(8), 64f, 180f, 0f, false, false);
+
+        // Mobile player assault army approaching AI Core B (18, 8): contributes to BOTH threat and mobileHostileThreat
+        grid.stampBackMobileThreatCircle(grid.cellToWorldX(16), grid.cellToWorldY(8), 80f, 320f, 120f);
+        grid.commitBackBuffer();
+
+        // Core A has static threat nearby, zero mobile assault
+        assertTrue(grid.sampleAreaThreat(TacticalDomain.GROUND, 4, 8, 3) > 0f);
+        assertEquals(0f, grid.sampleAreaMobileThreat(4, 8, 3), 1e-5f);
+
+        // Core B detects strong mobile assault wave
+        assertTrue(grid.sampleAreaMobileThreat(18, 8, 3) > 300f);
+
+        // Friendly damage heat near Core B triggers alert and decays cleanly
+        grid.recordFriendlyDamage(grid.cellToWorldX(18), grid.cellToWorldY(8), 240f);
+        assertTrue(grid.sampleAreaFriendlyDamage(18, 8, 2) > 240f);
+        assertEquals(0f, grid.sampleAreaFriendlyDamage(4, 8, 2), 1e-5f);
+
+        for(int i = 0; i < 60; i++){
+            grid.decayFriendlyDamage(0.85f);
+        }
+        assertEquals(0f, grid.sampleAreaFriendlyDamage(18, 8, 2), 1e-5f);
+    }
+
+    @Test
+    void fieldGridFindBestFrontlineCellPrefersTurretCoverFacingAttacker(){
+        TacticalFieldGrid grid = createOpenGrid(24, 16, TacticalDomain.PASS_GROUND | TacticalDomain.PASS_AIR);
+
+        // AI Core at (6, 8); incoming player force from east at (18, 8)
+        float coreX = grid.cellToWorldX(6);
+        float coreY = grid.cellToWorldY(8);
+        float threatX = grid.cellToWorldX(18);
+        float threatY = grid.cellToWorldY(8);
+
+        // Friendly active turret belt deployed east of the core around (10, 8)
+        grid.stampBackFriendlyDefenseCircle(grid.cellToWorldX(10), grid.cellToWorldY(8), 64f, 250f);
+        grid.commitBackBuffer();
+
+        assertTrue(grid.getFriendlyDefense(10, 8) > 200f);
+        assertEquals(0f, grid.getFriendlyDefense(2, 8), 1e-5f);
+
+        int[] rally = new int[2];
+        assertTrue(grid.findBestFrontlineCell(
+            TacticalDomain.GROUND, coreX, coreY, threatX, threatY,
+            TacticalFieldGrid.CELL_WORLD_SIZE * 7f, rally
+        ));
+
+        // Rally point must sit east of core (between core and attacker) inside friendly turret umbrella
+        assertTrue(rally[0] >= 8 && rally[0] <= 12,
+            "Frontline rally X should lie on fortified eastern defense belt, got " + rally[0]);
+        assertTrue(Math.abs(rally[1] - 8) <= 2,
+            "Frontline rally Y should align with turret belt, got " + rally[1]);
+        assertTrue(grid.getFriendlyDefense(rally[0], rally[1]) > 100f);
+    }
 }
+

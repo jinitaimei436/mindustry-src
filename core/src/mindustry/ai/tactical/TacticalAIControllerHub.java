@@ -10,6 +10,12 @@ import mindustry.game.*;
 import mindustry.game.EventType.*;
 import mindustry.game.Teams.*;
 import mindustry.gen.*;
+import mindustry.world.*;
+import mindustry.world.blocks.defense.*;
+import mindustry.world.blocks.defense.turrets.*;
+import mindustry.world.blocks.power.*;
+import mindustry.world.blocks.storage.*;
+import mindustry.world.blocks.units.*;
 
 import static mindustry.Vars.*;
 
@@ -26,6 +32,8 @@ import static mindustry.Vars.*;
  * Strictly compatible with Android minSdk = 21.
  */
 public final class TacticalAIControllerHub{
+    /** Client preference key controlling optional HUD notices when the AI switches tactical doctrine (M4). */
+    public static final String SETTING_DOCTRINE_NOTICE = "enemyaitacticnotice";
     private static final int MAX_TEAMS = 256;
     private static final TacticalAIControllerHub INSTANCE = new TacticalAIControllerHub();
 
@@ -33,20 +41,27 @@ public final class TacticalAIControllerHub{
         final Team team;
         final TacticalFieldGrid grid;
         final TacticalWorldScanner scanner;
+        final TacticalPathSolver pathSolver;
+        final EnemyTheaterCommander commander;
 
         TeamTacticalContext(Team team){
             this.team = team;
             this.grid = new TacticalFieldGrid();
             this.scanner = new TacticalWorldScanner(team, grid);
+            this.pathSolver = new TacticalPathSolver();
+            this.commander = new EnemyTheaterCommander(team, grid, pathSolver);
         }
 
         void reset(){
+            commander.reset();
+            pathSolver.clearQueue();
             scanner.reset();
         }
     }
 
     private final TeamTacticalContext[] teamContexts = new TeamTacticalContext[MAX_TEAMS];
-    private final TacticalPathSolver pathSolver = new TacticalPathSolver();
+    private final Seq<TeamTacticalContext> activeContextsScratch = new Seq<>(false, 4);
+    private int pathRoundRobinCursor = 0;
     private boolean eventsRegistered = false;
     private boolean wasActive = false;
 
@@ -115,7 +130,7 @@ public final class TacticalAIControllerHub{
         wasActive = true;
 
         Seq<TeamData> activeTeams = state.teams.getActive();
-        TeamTacticalContext primaryCtx = null;
+        activeContextsScratch.clear();
         for(int i = 0; i < activeTeams.size; i++){
             TeamData td = activeTeams.get(i);
             if(td == null || td.team == null) continue;
@@ -125,22 +140,37 @@ public final class TacticalAIControllerHub{
             TeamTacticalContext ctx = getOrCreateContext(team);
             if(ctx == null) continue;
             ctx.scanner.update();
-            if(primaryCtx == null || team == state.rules.waveTeam){
-                primaryCtx = ctx;
+            ctx.commander.update(Time.delta);
+            if(ctx.grid.hasCommittedSnapshot()){
+                activeContextsScratch.add(ctx);
             }
         }
 
-        // Enforce global 1-A*-per-frame budget across all active squads
-        if(primaryCtx != null && primaryCtx.grid.hasCommittedSnapshot()){
-            pathSolver.processOneRequest(primaryCtx.grid);
+        // Enforce global 1-A*-per-frame budget across all AI teams using each team's own grid & solver
+        int activeCount = activeContextsScratch.size;
+        if(activeCount > 0){
+            if(pathRoundRobinCursor >= activeCount){
+                pathRoundRobinCursor = 0;
+            }
+            for(int attempt = 0; attempt < activeCount; attempt++){
+                int idx = (pathRoundRobinCursor + attempt) % activeCount;
+                TeamTacticalContext ctx = activeContextsScratch.get(idx);
+                if(ctx.pathSolver.processOneRequest(ctx.grid)){
+                    pathRoundRobinCursor = (idx + 1) % activeCount;
+                    break;
+                }
+            }
         }
     }
 
-    /** Callback from {@link TacticalUnitAI#removed(Unit)} (reserved for M2 squad membership cleanup). */
+    /** Callback from {@link TacticalUnitAI#removed(Unit)} to cleanly detach squad membership. */
     public void onUnitRemoved(TacticalUnitAI controller, @Nullable Unit unit){
-        if(controller != null){
-            controller.squadId = -1;
+        if(controller == null) return;
+        if(controller.squad != null){
+            controller.squad.removeMember(unit);
+            controller.squad = null;
         }
+        controller.squadId = -1;
     }
 
     /** Returns the live {@link TacticalFieldGrid} for an AI team, creating it if needed. */
@@ -149,13 +179,21 @@ public final class TacticalAIControllerHub{
         return ctx != null ? ctx.grid : null;
     }
 
-    public TacticalPathSolver getPathSolver(){
-        return pathSolver;
+    /** Returns the live {@link EnemyTheaterCommander} for an AI team, creating it if needed. */
+    public @Nullable EnemyTheaterCommander getCommander(@Nullable Team team){
+        TeamTacticalContext ctx = getOrCreateContext(team);
+        return ctx != null ? ctx.commander : null;
     }
 
-    /** Clears all per-team perception grids, scanners, and queued path requests. */
+    public @Nullable TacticalPathSolver getPathSolver(@Nullable Team team){
+        TeamTacticalContext ctx = getOrCreateContext(team);
+        return ctx != null ? ctx.pathSolver : null;
+    }
+
+    /** Clears all per-team perception grids, scanners, commanders, and queued path requests. */
     public void resetAll(){
-        pathSolver.clearQueue();
+        activeContextsScratch.clear();
+        pathRoundRobinCursor = 0;
         for(int i = 0; i < teamContexts.length; i++){
             if(teamContexts[i] != null){
                 teamContexts[i].reset();
@@ -193,6 +231,46 @@ public final class TacticalAIControllerHub{
 
             float penalty = Math.max(12f, Math.min(250f, dead.maxHealth * 0.08f));
             ctx.grid.recordCasualty(dead.x, dead.y, penalty);
+            ctx.commander.recordUnitDeathForensics(dead);
+        });
+        Events.on(BlockBuildEndEvent.class, e -> {
+            if(!isActiveForGame() || e == null || e.tile == null || e.team == null) return;
+            if(e.team == Team.derelict || e.team.isAI()) return;
+
+            float wx = e.tile.worldx();
+            float wy = e.tile.worldy();
+            Block blk = e.tile.block();
+            float heat = e.breaking ? 24f : 18f;
+            if(blk instanceof Wall || blk instanceof BaseTurret){
+                heat *= 1.35f;
+            }
+
+            for(int i = 0; i < teamContexts.length; i++){
+                TeamTacticalContext ctx = teamContexts[i];
+                if(ctx != null && ctx.grid.getCellCount() > 0){
+                    ctx.grid.recordBuildChurnEvent(wx, wy, e.breaking, heat);
+                }
+            }
+        });
+        Events.on(BuildDamageEvent.class, e -> {
+            if(!isActiveForGame() || e == null || e.build == null) return;
+            Building b = e.build;
+            Team team = b.team;
+            if(team == null || team == state.rules.defaultTeam || team == Team.derelict || !team.isAI()) return;
+
+            TeamTacticalContext ctx = getOrCreateContext(team);
+            if(ctx == null || ctx.grid.getCellCount() <= 0) return;
+
+            float rawDmg = e.source != null ? Math.max(8f, Math.min(200f, e.source.damage)) : 20f;
+            float mult = 1f;
+            Block block = b.block;
+            if(block instanceof CoreBlock){
+                mult = 3.0f;
+            }else if(block instanceof BaseTurret || block instanceof PowerGenerator
+                || block instanceof UnitFactory || block instanceof Reconstructor){
+                mult = 1.5f;
+            }
+            ctx.grid.recordFriendlyDamage(b.x, b.y, rawDmg * mult);
         });
     }
 }

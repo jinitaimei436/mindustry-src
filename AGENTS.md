@@ -20,22 +20,20 @@ Mindustry（Java）fork 的**纯代码镜像**：只有 `core/src` 和 `tests/sr
 
 | 功能 | 文件 | 说明 |
 |---|---|---|
-| 战术 AI（M1） | `ai/tactical/` 下 7 个类：`TacticalAIControllerHub`(枢纽/开关)、`TacticalFieldGrid`+`TacticalWorldScanner`(4×4 感知网格，分帧、零 GC)、`TacticalPathSolver`(粗网格 A*，全局每帧 1 次)、`TacticalUnitAI`+`TacticalUnitProfile`+`TacticalDomain`(单位控制包装) | 仅 M1 完成 |
+| 战术 AI（v4.5，M1~M4 完整版） | `ai/tactical/` 下 13 个类：`TacticalAIControllerHub`(多阵营总控/开关)、`TacticalFieldGrid`+`TacticalWorldScanner`(4×4 双缓冲感知/防薄山脊/双向开关墙与安全待机点)、`TacticalPathSolver`(分阵营独立粗网格 A*，全局每帧 1 次)、`EnemyTheaterCommander`+`EnemySquad`+`TacticalStrategyPolicy`(1Hz 多核宏观指挥/6 状态机)、`TacticalUnitAI`+`TacticalUnitProfile`+`TacticalMicroPolicy`+`TacticalFocusFireSelector`+`TacticalDomain`(3Hz 集火/88% 风筝/2.5x 防 AOE/保留特色兵种)、`TacticalDoctrinePolicy`(战局驱动 4 学说/3 类战损法医/按兵种反制诱饵/同秒总攻) | M1~M4 及 10 项审计加固均已落地，规则开关默认关闭；设置项含“敌方AI策略转换提示” |
 | 区块传送带 | `game/logistics/SectorConveyorManager`、`SectorConveyorMath`、`world/blocks/distribution/SectorConveyorPort`、`game/strategy/CrossSectorConveyorExtension` | 跨区块物流 |
 | 全局战略 | `game/strategy/GlobalStrategyManager` | 远程档案、跨行星 |
 | 电力枢纽 | `world/blocks/power/SurgeSectorPowerHub` | 注意在 `world/blocks/power/`，不是 `power/` |
 | 兵员发射台 | `world/blocks/campaign/TroopLaunchPad` | 空投/增援 |
-| 对应测试 | `tests/src/test/java/mindustry/game/logistics/SectorConveyorTests`、`.../ai/tactical/TacticalAIM1Tests` | 改动后优先跑 |
+| 对应测试 | `tests/src/test/java/mindustry/game/logistics/SectorConveyorTests`、`.../ai/tactical/TacticalAIM1~M4Tests` 等共 12 个单测 | 改动后优先跑 |
 
-## 4. 进行中的工作（不是 bug，别顺手"修好"）
+## 4. 进行中的工作与状态说明（不是 bug，别顺手"修好"）
 
-- **战术 AI 只到 M1**：注释自述 M1 仅"包装原生控制器"，M2（编队指挥）、M3（单位微操）未实现，
-  `tacticalControlActive` 恒为 false 是预期。2026-12-07 才推入，**尚未并入构建库、未经 APK 验证**。
-  改它之前先确认自己在哪一层，不要跨层重写。
+- **战术 AI（v4.5，M1~M4 + 10 项加固）**：全部 4 层（感知、寻路、战区司令部、单兵微操与反可预见性学说）均已完成并默认由 `Rules.experimentalEnemyAI` 开关控制，纯 Java 核心单测（M2/M3/M4 共 18 项）已实测通过，但**完整工程尚未在 Gradle/客户端编译和实机验证**。改它之前先确认自己在哪一层，不要跨层重写。
 - **开发工具**：`mod/DevToolsModBundler.java` 把调试模组以 Base64 内嵌，首启释放到 mods 目录，
   `Mods.load()` 里有一处 `[DEV_ONLY]` 调用。该文件头列了发布前删除清单（连根目录
   `_DEV_ONLY_DELETE_BEFORE_RELEASE/`）。**开发期不要动，发布前才删**。
-- `tests:test` 长期有失败用例，属已知状态，不阻塞出包。
+- `tests:test` 长期有少量历史失败用例，属已知状态，不阻塞出包。
 
 ## 5. 禁止整份读取的大文件
 
@@ -65,7 +63,7 @@ BuildingComp.java 75K · ControlPathfinder.java 68K
 
 | 文档 | 状态 |
 |---|---|
-| `docs/archive/AI交接文档_v4.1.md` | **部分过时**（对应 v4.1），具体签名/路径以源码为准 |
+| `docs/AI交接文档_v4.5.md` | **当前权威**（对应 `v4.5` 完整整合版，接手必读） |
 | `docs/archive/v3.2版本速率一览图表.md` | 已过时，仅数值参考 |
 | `docs/archive/INDEX.md` | 归档说明 |
 

@@ -39,11 +39,16 @@ public class TacticalWorldScanner{
     private static final int BUILDINGS_PER_FRAME = 28;
     /** Exponential casualty decay factor applied once per completed 0.5s scan cycle. */
     public static final float CASUALTY_DECAY_PER_CYCLE = 0.965f;
+    /** Faster decay factor for recent damage heat on AI's own cores/frontline buildings. */
+    public static final float FRIENDLY_DAMAGE_DECAY_PER_CYCLE = 0.88f;
+    /** Decay factor (~43s half-life at 0.5s scan cycle) for player wall-juggling churn heat (M4). */
+    public static final float BUILD_CHURN_DECAY_PER_CYCLE = 0.992f;
 
     private enum ScanPhase{
         IDLE,
         TERRAIN,
         BUILDINGS,
+        OWN_DEFENSE,
         UNITS
     }
 
@@ -58,6 +63,7 @@ public class TacticalWorldScanner{
     private final Seq<TeamData> hostileTeamRefs = new Seq<>(false, 4);
     private int hostileTeamIdx = 0;
     private int buildingCursor = 0;
+    private int ownBuildingCursor = 0;
 
     public TacticalWorldScanner(Team aiTeam, TacticalFieldGrid grid){
         this.aiTeam = aiTeam;
@@ -75,6 +81,7 @@ public class TacticalWorldScanner{
         hostileTeamRefs.clear();
         hostileTeamIdx = 0;
         buildingCursor = 0;
+        ownBuildingCursor = 0;
         grid.clearAll();
     }
 
@@ -107,6 +114,10 @@ public class TacticalWorldScanner{
                 stepBuildingsSlice();
                 break;
 
+            case OWN_DEFENSE:
+                stepOwnDefenseSlice();
+                break;
+
             case UNITS:
                 stepUnitsAndCommit();
                 break;
@@ -119,6 +130,7 @@ public class TacticalWorldScanner{
         hostileTeamRefs.clear();
         hostileTeamIdx = 0;
         buildingCursor = 0;
+        ownBuildingCursor = 0;
 
         Seq<TeamData> activeTeams = state.teams.getActive();
         for(int i = 0; i < activeTeams.size; i++){
@@ -157,14 +169,23 @@ public class TacticalWorldScanner{
                 int hoverPass = 0;
                 int legsPass = 0;
                 int navalPass = 0;
+                int cellW = txEnd - txStart;
+                int cellH = tyEnd - tyStart;
+                // Bitmasks tracking whether each local row (0..3) and col (0..3) has at least 1 passable tile
+                int groundRowOpen = 0, groundColOpen = 0;
+                int hoverRowOpen = 0, hoverColOpen = 0;
+                int legsRowOpen = 0, legsColOpen = 0;
+                int navalRowOpen = 0, navalColOpen = 0;
                 float hostileWallHp = 0f;
                 boolean hasHostileWall = false;
 
                 for(int ty = tyStart; ty < tyEnd; ty++){
+                    int rBit = 1 << (ty - tyStart);
                     for(int tx = txStart; tx < txEnd; tx++){
                         Tile tile = world.rawTile(tx, ty);
                         if(tile == null) continue;
                         totalTiles++;
+                        int cBit = 1 << (tx - txStart);
 
                         boolean isDeep = tile.floor().isDeep();
                         boolean isLiquid = tile.floor().isLiquid;
@@ -176,15 +197,23 @@ public class TacticalWorldScanner{
 
                         if(!isDeep && !naturalSolid && !ownTeamSolid){
                             groundPass++;
+                            groundRowOpen |= rBit;
+                            groundColOpen |= cBit;
                         }
                         if(!naturalSolid && !ownTeamSolid){
                             hoverPass++;
+                            hoverRowOpen |= rBit;
+                            hoverColOpen |= cBit;
                         }
                         if(!isDeep && (!tile.legSolid() || hostileSolid)){
                             legsPass++;
+                            legsRowOpen |= rBit;
+                            legsColOpen |= cBit;
                         }
                         if(isLiquid && !naturalSolid && !ownTeamSolid){
                             navalPass++;
+                            navalRowOpen |= rBit;
+                            navalColOpen |= cBit;
                         }
 
                         if(hostileSolid){
@@ -196,13 +225,28 @@ public class TacticalWorldScanner{
                     }
                 }
 
+                int fullRowMask = (1 << cellH) - 1;
+                int fullColMask = (1 << cellW) - 1;
+
                 int flags = TacticalDomain.PASS_AIR;
                 if(totalTiles > 0){
-                    // A coarse cell is passable if at least 25% of its tiles are traversable
-                    if(groundPass * 4 >= totalTiles) flags |= TacticalDomain.PASS_GROUND;
-                    if(hoverPass * 4 >= totalTiles) flags |= TacticalDomain.PASS_HOVER;
-                    if(legsPass * 4 >= totalTiles) flags |= TacticalDomain.PASS_LEGS;
-                    if(navalPass * 4 >= totalTiles) flags |= TacticalDomain.PASS_NAVAL;
+                    // Require >=37.5% passable tiles AND no solid barrier completely bisecting all rows or all cols
+                    if(groundPass * 8 >= totalTiles * 3
+                        && (groundRowOpen == fullRowMask || groundColOpen == fullColMask)){
+                        flags |= TacticalDomain.PASS_GROUND;
+                    }
+                    if(hoverPass * 8 >= totalTiles * 3
+                        && (hoverRowOpen == fullRowMask || hoverColOpen == fullColMask)){
+                        flags |= TacticalDomain.PASS_HOVER;
+                    }
+                    if(legsPass * 8 >= totalTiles * 3
+                        && (legsRowOpen == fullRowMask || legsColOpen == fullColMask)){
+                        flags |= TacticalDomain.PASS_LEGS;
+                    }
+                    if(navalPass * 8 >= totalTiles * 3
+                        && (navalRowOpen == fullRowMask || navalColOpen == fullColMask)){
+                        flags |= TacticalDomain.PASS_NAVAL;
+                    }
                 }
 
                 grid.setBackCellFlags(cx, cy, flags);
@@ -248,7 +292,49 @@ public class TacticalWorldScanner{
         }
 
         if(hostileTeamIdx >= hostileTeamRefs.size){
+            ownBuildingCursor = 0;
+            phase = ScanPhase.OWN_DEFENSE;
+        }
+    }
+
+    /**
+     * Time-sliced scan of the AI team's own active turrets across all of its cores/outposts,
+     * populating {@code friendlyDefense} so defending squads rally inside intact turret cover.
+     */
+    private void stepOwnDefenseSlice(){
+        TeamData ownData = state.teams.getOrNull(aiTeam);
+        Seq<Building> buildings = ownData != null ? ownData.buildings : null;
+        if(buildings == null || ownBuildingCursor >= buildings.size){
             phase = ScanPhase.UNITS;
+            return;
+        }
+
+        int processed = 0;
+        while(ownBuildingCursor < buildings.size && processed < BUILDINGS_PER_FRAME){
+            Building b = buildings.get(ownBuildingCursor++);
+            processed++;
+            if(b == null || !b.isValid() || b.team != aiTeam) continue;
+            stampFriendlyDefense(b);
+        }
+
+        if(ownBuildingCursor >= buildings.size){
+            phase = ScanPhase.UNITS;
+        }
+    }
+
+    private void stampFriendlyDefense(Building b){
+        if(b instanceof Turret.TurretBuild){
+            Turret.TurretBuild tb = (Turret.TurretBuild)b;
+            if(!tb.hasAmmo() || tb.efficiency <= 0.01f) return;
+            float dps = tb.estimateDps();
+            if(dps <= 0.01f) return;
+            grid.stampBackFriendlyDefenseCircle(tb.x, tb.y, tb.range(), dps);
+        }else if(b instanceof TractorBeamTurret.TractorBeamBuild){
+            TractorBeamTurret.TractorBeamBuild tbb = (TractorBeamTurret.TractorBeamBuild)b;
+            if(tbb.efficiency <= 0.02f) return;
+            TractorBeamTurret tbt = (TractorBeamTurret)tbb.block;
+            float dps = Math.max(15f, tbt.damage * 60f * tbb.efficiency);
+            grid.stampBackFriendlyDefenseCircle(tbb.x, tbb.y, tbb.range(), dps);
         }
     }
 
@@ -258,14 +344,14 @@ public class TacticalWorldScanner{
             if(u == null || u.dead || u.team == aiTeam || u.team == Team.derelict) return;
             if(u.controller() instanceof MissileAI) return;
 
-            // Stamp living combat unit DPS threat so flanking squads don't walk into mobile player armies
+            // Stamp living combat unit DPS into both pathing threat & dedicated mobileHostileThreat
             if(u.type != null && u.type.hasWeapons() && u.type.canAttack){
                 float dps = Math.min(1200f, Math.max(0f, u.type.estimateDps()));
                 if(dps > 0.5f){
                     float range = Math.max(48f, u.range());
                     float gDps = u.type.targetGround ? dps : 0f;
                     float aDps = u.type.targetAir ? dps : 0f;
-                    grid.stampBackThreatCircle(u.x, u.y, range, gDps, aDps, false, false);
+                    grid.stampBackMobileThreatCircle(u.x, u.y, range, gDps, aDps);
                 }
             }
 
@@ -280,6 +366,8 @@ public class TacticalWorldScanner{
 
         grid.commitBackBuffer();
         grid.decayCasualties(CASUALTY_DECAY_PER_CYCLE);
+        grid.decayFriendlyDamage(FRIENDLY_DAMAGE_DECAY_PER_CYCLE);
+        grid.decayBuildChurn(BUILD_CHURN_DECAY_PER_CYCLE);
 
         hostileTeamRefs.clear();
         framesUntilNextScan = SCAN_INTERVAL_FRAMES;

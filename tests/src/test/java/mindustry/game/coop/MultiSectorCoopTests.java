@@ -26,7 +26,7 @@ public class MultiSectorCoopTests{
 
     @Test
     void versionForkTagIsV2(){
-        assertEquals("v4.2", Version.forkVersion);
+        assertEquals("v4.5", Version.forkVersion);
     }
 
     @Test

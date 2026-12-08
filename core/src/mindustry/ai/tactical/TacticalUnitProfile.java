@@ -68,9 +68,16 @@ public final class TacticalUnitProfile{
     /** Builds a tactical profile from a live {@link UnitType} and its wrapped native controller class. */
     public static TacticalUnitProfile from(UnitType type, @Nullable Class<?> originalControllerClass){
         TacticalDomain domain = classifyDomain(type);
-        boolean support = (originalControllerClass == DefenderAI.class) || type.canHeal;
         boolean suicide = (originalControllerClass == SuicideAI.class);
         boolean circleBomber = type.circleTarget || type.autoDropBombs;
+
+        boolean hasOffensiveWeapon = false;
+        boolean hasHealWeapon = false;
+        boolean hasSupportAbility = false;
+
+        float dpsWeightedRangeSum = 0f;
+        float dpsWeightTotal = 0f;
+        float maxOffensiveRange = 0f;
 
         if(type.weapons != null){
             for(int i = 0; i < type.weapons.size; i++){
@@ -80,22 +87,53 @@ public final class TacticalUnitProfile{
                     suicide = true;
                 }
                 if(w.bullet.healPercent > 0f || w.bullet.healAmount > 0f){
-                    support = true;
+                    hasHealWeapon = true;
+                }
+
+                float bDmg = Math.max(0f, w.bullet.damage)
+                    + Math.max(0f, w.bullet.splashDamage) * 0.75f
+                    + Math.max(0f, w.bullet.lightningDamage) * Math.max(1, w.bullet.lightning);
+                boolean dealsDamage = bDmg > 0.01f || w.bullet.fragBullet != null || w.bullet.intervalBullet != null;
+                if(dealsDamage && type.canAttack){
+                    hasOffensiveWeapon = true;
+                    float wRange = w.bullet.range > 0f ? w.bullet.range : w.range();
+                    float wDps = w.reload > 0.01f ? (bDmg * (60f / w.reload)) : Math.max(1f, bDmg);
+                    if(wRange > 0f){
+                        dpsWeightedRangeSum += wRange * wDps;
+                        dpsWeightTotal += wDps;
+                        if(wRange > maxOffensiveRange) maxOffensiveRange = wRange;
+                    }
                 }
             }
         }
 
-        if(!support && type.abilities != null){
+        if(type.abilities != null){
             for(int i = 0; i < type.abilities.size; i++){
                 Ability a = type.abilities.get(i);
                 if(a instanceof RepairFieldAbility || a instanceof ForceFieldAbility || a instanceof StatusFieldAbility){
-                    support = true;
+                    hasSupportAbility = true;
                     break;
                 }
             }
         }
 
-        float range = type.maxRange > 0f ? type.maxRange : (type.range > 0f ? type.range : 80f);
+        // Only true support escorts (DefenderAI like Oct, or units lacking offensive damage weapons)
+        // are flagged as isSupportEscort. Armed green-tree units (Nova..Corvus) and Quad stay combatants!
+        boolean support = (originalControllerClass == DefenderAI.class)
+            || (!hasOffensiveWeapon && !circleBomber && !suicide && (type.canHeal || hasHealWeapon || hasSupportAbility));
+
+        float fallbackRange = type.maxRange > 0f ? type.maxRange : (type.range > 0f ? type.range : 80f);
+        float range;
+        if(dpsWeightTotal > 0.01f){
+            // Blend DPS-weighted primary range with max offensive range so mixed-weapon heavies
+            // (Scepter/Eclipse/Reign) engage within their main cannon range while snipers (Corvus) stay long.
+            float weighted = dpsWeightedRangeSum / dpsWeightTotal;
+            range = Math.min(fallbackRange, weighted * 0.70f + maxOffensiveRange * 0.30f);
+        }else{
+            range = fallbackRange;
+        }
+        if(range <= 1f) range = 80f;
+
         float dps = Math.max(0f, type.estimateDps());
         int tier = SectorTroopAirliftManager.classifyUnitTier(type);
 

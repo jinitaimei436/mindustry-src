@@ -15,6 +15,7 @@ import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
 import arc.util.io.*;
+import mindustry.ai.tactical.*;
 import mindustry.content.*;
 import mindustry.content.TechTree.*;
 import mindustry.core.*;
@@ -414,6 +415,20 @@ public class SettingsMenuDialog extends BaseDialog{
 
         game.checkPref("doubletapmine", false);
         game.checkPref("commandmodehold", true);
+
+        SettingsTable.CheckSetting aiNoticeSetting = new SettingsTable.CheckSetting(
+            TacticalAIControllerHub.SETTING_DOCTRINE_NOTICE, false, null
+        );
+        aiNoticeSetting.title = bundle.get(
+            "setting." + TacticalAIControllerHub.SETTING_DOCTRINE_NOTICE + ".name",
+            "敌方AI策略转换提示"
+        );
+        aiNoticeSetting.description = bundle.get(
+            "setting." + TacticalAIControllerHub.SETTING_DOCTRINE_NOTICE + ".description",
+            "开启后，实验性AI在根据战局切换作战策略时会在顶部弹出简短提示。"
+        );
+        settings.defaults(TacticalAIControllerHub.SETTING_DOCTRINE_NOTICE, false);
+        game.pref(aiNoticeSetting);
 
         if(steam){
             game.sliderPref("playerlimit", 16, 2, 32, i -> {

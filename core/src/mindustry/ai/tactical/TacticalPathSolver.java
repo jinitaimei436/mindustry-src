@@ -53,6 +53,22 @@ public class TacticalPathSolver{
             requiresBreach[length] = breach;
             length++;
         }
+
+        /** Zero-GC deep copy used when promoting a candidate path over a committed route (M4). */
+        public void copyFrom(TacticalPathResult other){
+            if(other == null || other == this) return;
+            ensureCapacity(other.length);
+            if(other.length > 0){
+                System.arraycopy(other.worldX, 0, worldX, 0, other.length);
+                System.arraycopy(other.worldY, 0, worldY, 0, other.length);
+                System.arraycopy(other.requiresBreach, 0, requiresBreach, 0, other.length);
+            }
+            this.length = other.length;
+            this.reachedGoal = other.reachedGoal;
+            this.hasBreachOnPath = other.hasBreachOnPath;
+            this.expandedNodes = other.expandedNodes;
+            this.totalCost = other.totalCost;
+        }
     }
 
     /** Optional completion listener invoked when a queued request finishes. */
@@ -70,6 +86,7 @@ public class TacticalPathSolver{
         float threatWeight;
         float casualtyWeight;
         float breachWeight;
+        float baitWeight;
         int maxExpandedNodes;
         TacticalPathResult targetResult;
         PathCallback callback;
@@ -119,7 +136,7 @@ public class TacticalPathSolver{
     ){
         submitRequest(
             squadId, domain, startX, startY, goalX, goalY,
-            threatWeight, casualtyWeight, breachWeight,
+            threatWeight, casualtyWeight, breachWeight, 0f,
             DEFAULT_MAX_EXPANDED_NODES, targetResult, callback
         );
     }
@@ -138,13 +155,35 @@ public class TacticalPathSolver{
         TacticalPathResult targetResult,
         PathCallback callback
     ){
+        submitRequest(
+            squadId, domain, startX, startY, goalX, goalY,
+            threatWeight, casualtyWeight, breachWeight, 0f,
+            maxExpandedNodes, targetResult, callback
+        );
+    }
+
+    public void submitRequest(
+        int squadId,
+        TacticalDomain domain,
+        float startX,
+        float startY,
+        float goalX,
+        float goalY,
+        float threatWeight,
+        float casualtyWeight,
+        float breachWeight,
+        float baitWeight,
+        int maxExpandedNodes,
+        TacticalPathResult targetResult,
+        PathCallback callback
+    ){
         if(domain == null || targetResult == null) return;
 
         // Deduplicate by squadId: update existing pending slot in place
         for(int i = 0; i < queueCount; i++){
             if(queue[i].squadId == squadId){
                 fillRequest(queue[i], squadId, domain, startX, startY, goalX, goalY,
-                    threatWeight, casualtyWeight, breachWeight, maxExpandedNodes, targetResult, callback);
+                    threatWeight, casualtyWeight, breachWeight, baitWeight, maxExpandedNodes, targetResult, callback);
                 return;
             }
         }
@@ -160,7 +199,7 @@ public class TacticalPathSolver{
         }
 
         fillRequest(queue[queueCount], squadId, domain, startX, startY, goalX, goalY,
-            threatWeight, casualtyWeight, breachWeight, maxExpandedNodes, targetResult, callback);
+            threatWeight, casualtyWeight, breachWeight, baitWeight, maxExpandedNodes, targetResult, callback);
         queueCount++;
     }
 
@@ -175,6 +214,7 @@ public class TacticalPathSolver{
         float threatWeight,
         float casualtyWeight,
         float breachWeight,
+        float baitWeight,
         int maxExpandedNodes,
         TacticalPathResult targetResult,
         PathCallback callback
@@ -188,6 +228,7 @@ public class TacticalPathSolver{
         req.threatWeight = Math.max(0f, threatWeight);
         req.casualtyWeight = Math.max(0f, casualtyWeight);
         req.breachWeight = Math.max(0f, breachWeight);
+        req.baitWeight = Math.max(0f, baitWeight);
         req.maxExpandedNodes = maxExpandedNodes > 0 ? maxExpandedNodes : DEFAULT_MAX_EXPANDED_NODES;
         req.targetResult = targetResult;
         req.callback = callback;
@@ -223,6 +264,7 @@ public class TacticalPathSolver{
             head.threatWeight,
             head.casualtyWeight,
             head.breachWeight,
+            head.baitWeight,
             head.maxExpandedNodes,
             res
         );
@@ -281,13 +323,34 @@ public class TacticalPathSolver{
     ){
         return findPath(
             grid, domain, startX, startY, goalX, goalY,
-            threatWeight, casualtyWeight, breachWeight,
+            threatWeight, casualtyWeight, breachWeight, 0f,
             DEFAULT_MAX_EXPANDED_NODES, outResult
         );
     }
 
+    public boolean findPath(
+        TacticalFieldGrid grid,
+        TacticalDomain domain,
+        float startX,
+        float startY,
+        float goalX,
+        float goalY,
+        float threatWeight,
+        float casualtyWeight,
+        float breachWeight,
+        int maxExpandedNodes,
+        TacticalPathResult outResult
+    ){
+        return findPath(
+            grid, domain, startX, startY, goalX, goalY,
+            threatWeight, casualtyWeight, breachWeight, 0f,
+            maxExpandedNodes, outResult
+        );
+    }
+
     /**
-     * Runs coarse-grid 8-directional weighted A* with an explicit expansion budget.
+     * Runs coarse-grid 8-directional weighted A* with an explicit expansion budget and optional
+     * M4 bait/killbox suspicion penalty weight.
      * If the goal cannot be reached within {@code maxExpandedNodes} (or is cut off by natural terrain),
      * writes the best partial path toward the goal with {@code outResult.reachedGoal = false}.
      *
@@ -303,6 +366,7 @@ public class TacticalPathSolver{
         float threatWeight,
         float casualtyWeight,
         float breachWeight,
+        float baitWeight,
         int maxExpandedNodes,
         TacticalPathResult outResult
     ){
@@ -418,6 +482,12 @@ public class TacticalPathSolver{
                 }
                 if(checkBreach && breachWeight > 0f && grid.hasHostileWall(nx, ny)){
                     stepCost += grid.getBreachCost(nx, ny) * breachWeight;
+                }
+                if(baitWeight > 0f){
+                    float bait = grid.getBaitSuspicion(nx, ny);
+                    if(bait > 0.1f){
+                        stepCost += bait * baitWeight * 0.22f;
+                    }
                 }
 
                 float tentativeG = curG + stepCost;
