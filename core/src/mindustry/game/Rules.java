@@ -255,6 +255,8 @@ public class Rules{
     public boolean slowCombatPaceApplied = false;
     /** Serpulo-only experimental human-like enemy tactical AI (mutually exclusive with waveTeam rtsAi). */
     public boolean experimentalTacticalAi = false;
+    /** Whether HUD alerts are displayed whenever the experimental AI commander switches global tactics. */
+    public boolean enemyTacticalShiftNotice = false;
 
     /** Applies or reverts v1.6 slow combat pace rule multipliers idempotently. */
     public void applyCombatPace(){

@@ -92,6 +92,16 @@ public class CampaignRulesDialog extends BaseDialog{
                         rules.rtsAI = false;
                     }
                 }, () -> rules.experimentalTacticalAI);
+
+                current.collapser(c -> {
+                    c.left().defaults().fillX().left();
+                    var cell = c.check("敌方变换战术提示", b -> rules.enemyTacticalShiftNotice = b)
+                        .checked(rules.enemyTacticalShiftNotice)
+                        .update(a -> a.setChecked(rules.enemyTacticalShiftNotice))
+                        .tooltip("开启后，每当敌方指挥官变换全局战术，游戏内会弹出预警提示。")
+                        .padTop(5f).padBottom(5f).padLeft(28f).padRight(5f);
+                    cell.get().left();
+                }, () -> rules.experimentalTacticalAI).left().fillX().pad(0f).row();
             }
 
             if(!planet.clearSectorOnLose){

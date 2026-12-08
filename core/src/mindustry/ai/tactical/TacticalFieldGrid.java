@@ -73,6 +73,9 @@ public class TacticalFieldGrid{
 
     private int revision = 0;
     private boolean hasCommittedSnapshot = false;
+    private boolean hasAnyCasualty = false;
+    private boolean hasAnyFriendlyDamage = false;
+    private boolean hasAnyBuildChurn = false;
 
     /**
      * Ensures all buffers match the given map tile dimensions.
@@ -150,26 +153,61 @@ public class TacticalFieldGrid{
         Arrays.fill(buildChurnFlags, 0, cellCount, (byte)0);
         revision = 0;
         hasCommittedSnapshot = false;
+        hasAnyCasualty = false;
+        hasAnyFriendlyDamage = false;
+        hasAnyBuildChurn = false;
     }
 
-    /** Prepares the back buffer for a fresh time-sliced world scan. */
+    /** Prepares the back buffer for a fresh full time-sliced world scan. */
     public void beginBackBufferWrite(){
+        beginBackBufferWrite(false, false);
+    }
+
+    /**
+     * Prepares the back buffer for a fresh scan, optionally preserving committed terrain flags/breach costs
+     * (for dirty-cell incremental updates) and/or committed friendly defense coverage.
+     */
+    public void beginBackBufferWrite(boolean preserveTerrain, boolean preserveFriendlyDefense){
         if(cellCount <= 0) return;
         Arrays.fill(backGroundThreat, 0, cellCount, 0f);
         Arrays.fill(backAirThreat, 0, cellCount, 0f);
         Arrays.fill(backMobileHostileThreat, 0, cellCount, 0f);
-        Arrays.fill(backFriendlyDefense, 0, cellCount, 0f);
         Arrays.fill(backTargetValue, 0, cellCount, 0f);
-        Arrays.fill(backBreachCost, 0, cellCount, 0f);
         Arrays.fill(backBaitSuspicion, 0, cellCount, 0f);
         Arrays.fill(backAoeHazard, 0, cellCount, TacticalDomain.AOE_NONE);
-        Arrays.fill(backCellFlags, 0, cellCount, (byte)TacticalDomain.PASS_AIR);
+
+        if(preserveFriendlyDefense && hasCommittedSnapshot){
+            System.arraycopy(frontFriendlyDefense, 0, backFriendlyDefense, 0, cellCount);
+        }else{
+            Arrays.fill(backFriendlyDefense, 0, cellCount, 0f);
+        }
+
+        if(preserveTerrain && hasCommittedSnapshot){
+            System.arraycopy(frontCellFlags, 0, backCellFlags, 0, cellCount);
+            System.arraycopy(frontBreachCost, 0, backBreachCost, 0, cellCount);
+        }else{
+            Arrays.fill(backBreachCost, 0, cellCount, 0f);
+            Arrays.fill(backCellFlags, 0, cellCount, (byte)TacticalDomain.PASS_AIR);
+        }
     }
 
     /** Swaps front and back buffers in O(1) after computing M4 bait/pocket suspicion scores. */
     public void commitBackBuffer(){
         computeBackBaitSuspicion();
+        swapBuffers();
+    }
 
+    /** Computes M4 bait suspicion and swaps buffers, optionally reusing previous bait scores on alternating cycles. */
+    public void commitBackBuffer(boolean recomputeBait){
+        if(recomputeBait || !hasCommittedSnapshot){
+            computeBackBaitSuspicion();
+        }else{
+            System.arraycopy(frontBaitSuspicion, 0, backBaitSuspicion, 0, cellCount);
+        }
+        swapBuffers();
+    }
+
+    private void swapBuffers(){
         float[] tmpF;
         byte[] tmpB;
 
@@ -251,7 +289,7 @@ public class TacticalFieldGrid{
     /**
      * Rasterizes a turret or combat unit's effective threat disc into the back buffer.
      * Adds a 1-cell safety buffer beyond {@code worldRange} so pathfinding naturally hugs
-     * outside real firing range, with mild center-weighted falloff.
+     * outside real firing range, with smooth sqrt-free center-weighted falloff.
      */
     public void stampBackThreatCircle(
         float worldX,
@@ -266,42 +304,41 @@ public class TacticalFieldGrid{
         if(groundDps <= 0.001f && airDps <= 0.001f) return;
 
         float effectiveRange = Math.max(CELL_WORLD_SIZE, worldRange + CELL_WORLD_SIZE);
-        float radiusCells = effectiveRange / CELL_WORLD_SIZE;
         int centerCx = worldToCellX(worldX);
         int centerCy = worldToCellY(worldY);
-        int span = (int)Math.ceil(radiusCells);
+        int span = (int)Math.ceil(effectiveRange / CELL_WORLD_SIZE);
 
         int minX = Math.max(0, centerCx - span);
         int maxX = Math.min(gridWidth - 1, centerCx + span);
         int minY = Math.max(0, centerCy - span);
         int maxY = Math.min(gridHeight - 1, centerCy + span);
 
-        float invRange = 1f / effectiveRange;
         float rangeSq = effectiveRange * effectiveRange;
-        float strictRangeSq = Math.max(CELL_WORLD_SIZE * CELL_WORLD_SIZE, (worldRange + CELL_WORLD_SIZE * 0.5f) * (worldRange + CELL_WORLD_SIZE * 0.5f));
+        float invRangeSq = 1f / rangeSq;
+        float strictRange = worldRange + CELL_WORLD_SIZE * 0.5f;
+        float strictRangeSq = Math.max(CELL_WORLD_SIZE * CELL_WORLD_SIZE, strictRange * strictRange);
         byte aoeBits = (byte)((groundAoe ? TacticalDomain.AOE_GROUND : 0) | (airAoe ? TacticalDomain.AOE_AIR : 0));
+        boolean hasGround = groundDps > 0.001f;
+        boolean hasAir = airDps > 0.001f;
 
         for(int cy = minY; cy <= maxY; cy++){
-            float wy = cellToWorldY(cy);
-            float dy = wy - worldY;
+            float dy = cellToWorldY(cy) - worldY;
             float dySq = dy * dy;
             int rowBase = cy * gridWidth;
 
             for(int cx = minX; cx <= maxX; cx++){
-                float wx = cellToWorldX(cx);
-                float dx = wx - worldX;
+                float dx = cellToWorldX(cx) - worldX;
                 float dSq = dx * dx + dySq;
                 if(dSq > rangeSq) continue;
 
-                float dist = (float)Math.sqrt(dSq);
-                // Smooth falloff: 1.0 at center -> 0.55 at range edge so outer graze is cheaper than dead center
-                float weight = 0.55f + 0.45f * Math.max(0f, 1f - dist * invRange);
+                // Smooth sqrt-free falloff: 1.0 at center -> 0.55 at range edge
+                float weight = 1.0f - 0.45f * (dSq * invRangeSq);
                 int i = rowBase + cx;
 
-                if(groundDps > 0.001f){
+                if(hasGround){
                     backGroundThreat[i] += groundDps * weight;
                 }
-                if(airDps > 0.001f){
+                if(hasAir){
                     backAirThreat[i] += airDps * weight;
                 }
                 if(aoeBits != 0 && dSq <= strictRangeSq){
@@ -312,9 +349,8 @@ public class TacticalFieldGrid{
     }
 
     /**
-     * Rasterizes a living hostile combat unit's threat disc into the back buffer, populating both
-     * the domain threat maps (for pathfinding avoidance) and the separate {@code mobileHostileThreat}
-     * map (so the commander can detect incoming player assault waves near any of its cores).
+     * Single-pass rasterization of a living hostile combat unit's threat disc into both
+     * domain threat maps and {@code mobileHostileThreat} without redundant nested loops or sqrt.
      */
     public void stampBackMobileThreatCircle(
         float worldX,
@@ -327,9 +363,8 @@ public class TacticalFieldGrid{
         float peakDps = Math.max(groundDps, airDps);
         if(peakDps <= 0.001f) return;
 
-        stampBackThreatCircle(worldX, worldY, worldRange, groundDps, airDps, false, false);
-
-        float effectiveRange = Math.max(CELL_WORLD_SIZE, worldRange + CELL_WORLD_SIZE * 0.5f);
+        float effectiveRange = Math.max(CELL_WORLD_SIZE, worldRange + CELL_WORLD_SIZE);
+        float mobileRange = Math.max(CELL_WORLD_SIZE, worldRange + CELL_WORLD_SIZE * 0.5f);
         int centerCx = worldToCellX(worldX);
         int centerCy = worldToCellY(worldY);
         int span = (int)Math.ceil(effectiveRange / CELL_WORLD_SIZE);
@@ -339,8 +374,12 @@ public class TacticalFieldGrid{
         int minY = Math.max(0, centerCy - span);
         int maxY = Math.min(gridHeight - 1, centerCy + span);
 
-        float invRange = 1f / effectiveRange;
         float rangeSq = effectiveRange * effectiveRange;
+        float invRangeSq = 1f / rangeSq;
+        float mobileRangeSq = mobileRange * mobileRange;
+        float invMobileRangeSq = 1f / mobileRangeSq;
+        boolean hasGround = groundDps > 0.001f;
+        boolean hasAir = airDps > 0.001f;
 
         for(int cy = minY; cy <= maxY; cy++){
             float dy = cellToWorldY(cy) - worldY;
@@ -352,8 +391,18 @@ public class TacticalFieldGrid{
                 float dSq = dx * dx + dySq;
                 if(dSq > rangeSq) continue;
 
-                float weight = 0.55f + 0.45f * Math.max(0f, 1f - (float)Math.sqrt(dSq) * invRange);
-                backMobileHostileThreat[rowBase + cx] += peakDps * weight;
+                int i = rowBase + cx;
+                float weight = 1.0f - 0.45f * (dSq * invRangeSq);
+                if(hasGround){
+                    backGroundThreat[i] += groundDps * weight;
+                }
+                if(hasAir){
+                    backAirThreat[i] += airDps * weight;
+                }
+                if(dSq <= mobileRangeSq){
+                    float mWeight = 1.0f - 0.45f * (dSq * invMobileRangeSq);
+                    backMobileHostileThreat[i] += peakDps * mWeight;
+                }
             }
         }
     }
@@ -375,8 +424,8 @@ public class TacticalFieldGrid{
         int minY = Math.max(0, centerCy - span);
         int maxY = Math.min(gridHeight - 1, centerCy + span);
 
-        float invRange = 1f / effectiveRange;
         float rangeSq = effectiveRange * effectiveRange;
+        float invRangeSq = 1f / rangeSq;
 
         for(int cy = minY; cy <= maxY; cy++){
             float dy = cellToWorldY(cy) - worldY;
@@ -388,7 +437,7 @@ public class TacticalFieldGrid{
                 float dSq = dx * dx + dySq;
                 if(dSq > rangeSq) continue;
 
-                float weight = 0.5f + 0.5f * Math.max(0f, 1f - (float)Math.sqrt(dSq) * invRange);
+                float weight = 1.0f - 0.5f * (dSq * invRangeSq);
                 backFriendlyDefense[rowBase + cx] += dps * weight;
             }
         }
@@ -428,6 +477,7 @@ public class TacticalFieldGrid{
         int cy = worldToCellY(worldY);
         if(!inBounds(cx, cy)) return;
 
+        hasAnyCasualty = true;
         int centerIdx = idx(cx, cy);
         casualtyMemory[centerIdx] = Math.min(2000f, casualtyMemory[centerIdx] + penalty);
 
@@ -448,12 +498,21 @@ public class TacticalFieldGrid{
 
     /** Exponentially decays casualty memory across the map (e.g. factor = 0.965f every 0.5s). */
     public void decayCasualties(float factor){
-        if(cellCount <= 0) return;
+        if(cellCount <= 0 || !hasAnyCasualty) return;
         float clamped = Math.max(0f, Math.min(1f, factor));
+        boolean anyLeft = false;
         for(int i = 0; i < cellCount; i++){
-            float v = casualtyMemory[i] * clamped;
-            casualtyMemory[i] = v < 0.1f ? 0f : v;
+            float cur = casualtyMemory[i];
+            if(cur == 0f) continue;
+            float v = cur * clamped;
+            if(v < 0.1f){
+                casualtyMemory[i] = 0f;
+            }else{
+                casualtyMemory[i] = v;
+                anyLeft = true;
+            }
         }
+        hasAnyCasualty = anyLeft;
     }
 
     /**
@@ -466,6 +525,7 @@ public class TacticalFieldGrid{
         int cy = worldToCellY(worldY);
         if(!inBounds(cx, cy)) return;
 
+        hasAnyFriendlyDamage = true;
         int centerIdx = idx(cx, cy);
         friendlyDamageHeat[centerIdx] = Math.min(3000f, friendlyDamageHeat[centerIdx] + heat);
 
@@ -486,12 +546,21 @@ public class TacticalFieldGrid{
 
     /** Exponentially decays recent friendly-building damage heat across the map. */
     public void decayFriendlyDamage(float factor){
-        if(cellCount <= 0) return;
+        if(cellCount <= 0 || !hasAnyFriendlyDamage) return;
         float clamped = Math.max(0f, Math.min(1f, factor));
+        boolean anyLeft = false;
         for(int i = 0; i < cellCount; i++){
-            float v = friendlyDamageHeat[i] * clamped;
-            friendlyDamageHeat[i] = v < 0.25f ? 0f : v;
+            float cur = friendlyDamageHeat[i];
+            if(cur == 0f) continue;
+            float v = cur * clamped;
+            if(v < 0.25f){
+                friendlyDamageHeat[i] = 0f;
+            }else{
+                friendlyDamageHeat[i] = v;
+                anyLeft = true;
+            }
         }
+        hasAnyFriendlyDamage = anyLeft;
     }
 
     /**
@@ -532,6 +601,7 @@ public class TacticalFieldGrid{
         int cy = worldToCellY(worldY);
         if(!inBounds(cx, cy)) return;
 
+        hasAnyBuildChurn = true;
         int centerIdx = idx(cx, cy);
         buildChurnHeat[centerIdx] = Math.min(250f, buildChurnHeat[centerIdx] + heat);
 
@@ -552,17 +622,25 @@ public class TacticalFieldGrid{
 
     /** Exponentially decays wall-juggling build churn heat across the map. */
     public void decayBuildChurn(float factor){
-        if(cellCount <= 0) return;
+        if(cellCount <= 0 || !hasAnyBuildChurn) return;
         float clamped = Math.max(0f, Math.min(1f, factor));
+        boolean anyLeft = false;
         for(int i = 0; i < cellCount; i++){
-            float v = buildChurnHeat[i] * clamped;
+            float cur = buildChurnHeat[i];
+            if(cur == 0f){
+                buildChurnFlags[i] = 0;
+                continue;
+            }
+            float v = cur * clamped;
             if(v < 0.2f){
                 buildChurnHeat[i] = 0f;
                 buildChurnFlags[i] = 0;
             }else{
                 buildChurnHeat[i] = v;
+                anyLeft = true;
             }
         }
+        hasAnyBuildChurn = anyLeft;
     }
 
     // ==================== FRONT-BUFFER READ APIS ====================
@@ -918,7 +996,7 @@ public class TacticalFieldGrid{
         if(outWorldXY == null || outWorldXY.length < 2) return;
         float dx = approachFromX - targetX;
         float dy = approachFromY - targetY;
-        float totalDist = (float)Math.hypot(dx, dy);
+        float totalDist = (float)Math.sqrt(dx * dx + dy * dy);
         if(totalDist <= minStandoffWorld + 24f || totalDist <= 1f || cellCount <= 0 || domain == null){
             outWorldXY[0] = approachFromX;
             outWorldXY[1] = approachFromY;

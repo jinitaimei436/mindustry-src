@@ -225,20 +225,24 @@ public class ConstructBlockDiminishingReturnsTests{
     void orderIndependenceForConstructAndDeconstruct(){
         CoreBuild core = placeCore(12, 12, 2000, 2000);
 
-        // Construct: Poly (0.4) then Mega (2.6) vs Mega (2.6) then Poly (0.4)
+        // Construct: Poly (0.4, null config) then Mega (2.6, copper config) vs reverse order
         ConstructBuild cbPolyFirst = placeConstruct(2, 2, duoBlock, false);
         cbPolyFirst.construct(null, core, amountForUnit(cbPolyFirst, 0.4f), null);
-        cbPolyFirst.construct(null, core, amountForUnit(cbPolyFirst, 2.6f), null);
+        cbPolyFirst.construct(null, core, amountForUnit(cbPolyFirst, 2.6f), copper);
+        assertEquals(copper, cbPolyFirst.pendingConfig, "Non-null config must be preserved when arriving second");
         cbPolyFirst.updateTile();
 
         ConstructBuild cbMegaFirst = placeConstruct(5, 2, duoBlock, false);
-        cbMegaFirst.construct(null, core, amountForUnit(cbMegaFirst, 2.6f), null);
+        cbMegaFirst.construct(null, core, amountForUnit(cbMegaFirst, 2.6f), copper);
         cbMegaFirst.construct(null, core, amountForUnit(cbMegaFirst, 0.4f), null);
+        assertEquals(copper, cbMegaFirst.pendingConfig, "Non-null config must not be overwritten by null from assisting builder");
         cbMegaFirst.updateTile();
 
         float expectedConstructDelta = ConstructBlock.calcEffectiveBuildSpeed(3.0f) / duoBlock.buildTime;
         assertEquals(expectedConstructDelta, cbPolyFirst.progress, 1e-5f);
         assertEquals(cbPolyFirst.progress, cbMegaFirst.progress, 1e-6f);
+        assertEquals(copper, cbPolyFirst.lastConfig);
+        assertEquals(copper, cbMegaFirst.lastConfig);
 
         // Deconstruct: Poly (0.4) then Mega (2.6) vs Mega (2.6) then Poly (0.4)
         ConstructBuild dbPolyFirst = placeConstruct(2, 6, duoBlock, true);
@@ -260,11 +264,16 @@ public class ConstructBlockDiminishingReturnsTests{
     void allBlocksConstructAndDeconstructDiminishingAndCoreTimeScaleShield(){
         CoreBuild core = placeCore(12, 12, 3000, 3000);
 
-        // 1. Single Alpha (S = 0.5 <= 1.0) on duo: zero speed loss
+        // 1. Single Alpha (S = 0.5 <= 1.0) on duo construct & single Gamma (S = 1.0) on duo deconstruct: zero speed loss
         ConstructBuild duoSingle = placeConstruct(1, 1, duoBlock, false);
         duoSingle.construct(null, core, amountForUnit(duoSingle, 0.5f), null);
         duoSingle.updateTile();
         assertEquals(0.5f / duoBlock.buildTime, duoSingle.progress, 1e-5f);
+
+        ConstructBuild duoSingleDecon = placeConstruct(1, 2, duoBlock, true);
+        duoSingleDecon.deconstruct(null, core, amountForUnit(duoSingleDecon, 1.0f));
+        duoSingleDecon.updateTile();
+        assertEquals(1f - 1.0f / duoBlock.buildTime, duoSingleDecon.progress, 1e-5f);
 
         // 2. Gamma (1.0) + 8 Poly (8 * 0.4 = 3.2) -> S = 4.2 on mechanical-drill construct
         ConstructBuild drillSwarm = placeConstruct(4, 2, mechanicalDrillBlock, false);

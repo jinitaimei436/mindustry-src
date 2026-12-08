@@ -3,13 +3,16 @@ package mindustry.ai.tactical;
 import arc.math.*;
 import arc.math.geom.*;
 import arc.util.*;
-import mindustry.ai.ControlPathfinder.*;
+import mindustry.ai.*;
 import mindustry.ai.tactical.TacticalMicroPolicy.*;
 import mindustry.ai.tactical.TacticalStrategyPolicy.*;
 import mindustry.ai.types.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
+import mindustry.game.*;
 import mindustry.gen.*;
+import mindustry.world.*;
 
 import static mindustry.Vars.*;
 
@@ -31,6 +34,7 @@ import static mindustry.Vars.*;
  */
 public class TacticalUnitAI extends AIController{
     private static final int MAX_PEER_SAMPLES = 6;
+    private static final float[] FEELER_OFFSETS = {35f, 65f, 100f};
 
     /** Original whitelisted vanilla controller (used as safe fallback when unassigned). */
     public final @Nullable AIController delegate;
@@ -46,10 +50,19 @@ public class TacticalUnitAI extends AIController{
 
     /** Shared squad focus target hint (may be slightly outside own weapon range during approach). */
     private @Nullable Teamc squadFocusHint = null;
+    /** Cached escort anchor refreshed at throttled cadence so targeting & movement don't scan twice/frame. */
+    private @Nullable Unit cachedEscortAnchor = null;
+    private float escortRefreshTime = -100f;
+
+    // Lightweight stuck detection & sidestep bias for O(1) local obstacle steering (replaces ControlPathfinder spam)
+    private float stuckTimer = 0f;
+    private float stuckAnchorX = -999f;
+    private float stuckAnchorY = -999f;
+    private float flowFallbackTimer = 0f;
+    private int sidestepSign = 1;
+    private float sidestepLockTimer = 0f;
 
     // Reusable zero-GC scratch vectors for per-frame micro steering
-    private final Vec2 tmpGoal = new Vec2();
-    private final Vec2 tmpMainGoal = new Vec2();
     private final Vec2 tmpMove = new Vec2();
     private final Vec2 tmpSep = new Vec2();
     private final float[] sepBuf = new float[2];
@@ -158,9 +171,10 @@ public class TacticalUnitAI extends AIController{
         // Pure support escorts track damaged/frontline teammates rather than hostile weapons
         if(isPureSupportEscort()){
             squadFocusHint = null;
-            target = TacticalFocusFireSelector.findEscortAnchor(squad, unit);
-            if(unit.type.canHeal && target instanceof Unit){
-                updateSupportHealWeapons((Unit)target);
+            Unit anchor = refreshEscortAnchorIfDue();
+            target = anchor;
+            if(unit.type.canHeal && anchor != null){
+                updateSupportHealWeapons(anchor);
             }else if(unit.hasWeapons()){
                 updateWeapons();
             }
@@ -237,8 +251,22 @@ public class TacticalUnitAI extends AIController{
         updateCombatUnitMovement(inAoe);
     }
 
+    private @Nullable Unit refreshEscortAnchorIfDue(){
+        float now = Time.time;
+        boolean valid = cachedEscortAnchor != null && !cachedEscortAnchor.dead && cachedEscortAnchor.isValid();
+        float elapsed = now - escortRefreshTime;
+        if(!valid || elapsed >= 12f || elapsed < -60f){
+            cachedEscortAnchor = TacticalFocusFireSelector.findEscortAnchor(squad, unit);
+            escortRefreshTime = now + (unit.id & 3);
+        }
+        return cachedEscortAnchor;
+    }
+
     private void updateSupportEscortMovement(boolean inAoe){
-        Unit anchor = TacticalFocusFireSelector.findEscortAnchor(squad, unit);
+        Unit anchor = cachedEscortAnchor;
+        if(anchor != null && (anchor.dead || !anchor.isValid())){
+            anchor = refreshEscortAnchorIfDue();
+        }
         if(anchor != null){
             float desiredGap = anchor.hitSize * 0.55f + unit.hitSize * 0.55f + 22f;
             tmpSep.set(sepBuf[0], sepBuf[1]).scl(prefSpeed() * (inAoe ? 0.85f : 0.45f));
@@ -427,34 +455,82 @@ public class TacticalUnitAI extends AIController{
     }
 
     /**
-     * Hybrid navigation: non-air units use Mindustry's {@link mindustry.ai.ControlPathfinder}
-     * for local obstacle cornering around rocks/walls toward Layer 2's coarse waypoint;
-     * flying units and committed wall-breach squads steer directly so local pathfinding
-     * never routes committed heavy assault units back into player wall mazes.
+     * Lightweight O(1) local navigation along Layer 2's coarse-grid waypoints:
+     * - Flying units and committed wall-breach squads steer directly without obstacle detouring.
+     * - Non-flying units follow Layer 2 waypoints with fast 3-tile feeler cornering around rocks/buildings,
+     *   avoiding ControlPathfinder's per-unit raycast storms and background cluster thrashing.
+     * - Only if a unit genuinely stalls for >1.2s does it briefly fall back to Mindustry's O(1) global
+     *   Pathfinder flowfield (when pushing cores) or a wider perpendicular unstuck steer.
      */
     private void moveAlongHybridWaypoint(float goalX, float goalY, boolean inAoe){
-        tmpGoal.set(goalX, goalY);
-        tmpMainGoal.set(squad.targetX, squad.targetY);
-
-        float destX = goalX;
-        float destY = goalY;
+        float speed = prefSpeed();
+        float dx = goalX - unit.x;
+        float dy = goalY - unit.y;
+        float distSq = dx * dx + dy * dy;
 
         boolean directBreach = (squad.breachCommitmentLocked || squad.isCurrentWaypointBreach())
-            && unit.dst(goalX, goalY) <= 180f;
+            && distSq <= 180f * 180f;
 
-        if(!unit.isFlying() && !directBreach && controlPath != null){
-            PathfindResult res = controlPath.getPathPosition(unit, tmpGoal, tmpMainGoal);
-            if(res != null && res.move && !res.unreachable){
-                destX = res.dest.x;
-                destY = res.dest.y;
+        if(!unit.isFlying() && !directBreach && distSq > 16f){
+            // Update lightweight stuck tracker (mirrors vanilla GroundAI threshold)
+            float stuckRange = tilesize * 1.5f;
+            if(unit.within(stuckAnchorX, stuckAnchorY, stuckRange)){
+                stuckTimer += Time.delta;
+            }else{
+                stuckAnchorX = unit.x;
+                stuckAnchorY = unit.y;
+                stuckTimer = 0f;
             }
+
+            float stuckThreshold = Math.max(45f, stuckRange * 2.2f / Math.max(0.25f, unit.type.speed));
+            if(stuckTimer >= stuckThreshold){
+                flowFallbackTimer = 90f; // 1.5s unstuck escape window
+                sidestepSign = -sidestepSign;
+                sidestepLockTimer = 45f;
+                stuckTimer = 0f;
+            }
+
+            if(flowFallbackTimer > 0f){
+                flowFallbackTimer -= Time.delta;
+                // When pushing toward hostile cores, O(1) global Pathfinder flowfield pops out of tight pockets cleanly
+                if((squad.state == SquadState.FOCUSED_PUSH || squad.state == SquadState.FLANK_RAID)
+                    && pathfinder != null && unit.tileOn() != null){
+                    Tile curTile = unit.tileOn();
+                    Tile nextTile = pathfinder.getField(unit.team, unit.type.flowfieldPathType, Pathfinder.fieldCore)
+                        .getNextTile(curTile, unit.id);
+                    if(nextTile != null && nextTile != curTile && unit.canPass(nextTile.x, nextTile.y)){
+                        dx = nextTile.worldx() - unit.x;
+                        dy = nextTile.worldy() - unit.y;
+                        distSq = dx * dx + dy * dy;
+                    }
+                }
+            }
+        }else{
+            stuckTimer = 0f;
+            flowFallbackTimer = 0f;
         }
 
-        float speed = prefSpeed();
-        tmpMove.set(destX - unit.x, destY - unit.y);
-        float dist = tmpMove.len();
-        if(dist > 4f){
-            tmpMove.scl(speed / dist);
+        if(sidestepLockTimer > 0f){
+            sidestepLockTimer -= Time.delta;
+        }
+
+        if(distSq > 16f){
+            float dist = (float)Math.sqrt(distSq);
+            float dirX = dx / dist;
+            float dirY = dy / dist;
+
+            // O(1) local obstacle feelers for non-flying units (checks 1..2 tiles ahead)
+            if(!unit.isFlying() && !directBreach){
+                float probeDist = Math.max(tilesize * 1.25f, unit.hitSize * 0.65f + tilesize * 0.6f);
+                if(!isLocalStepClear(dirX, dirY, probeDist)){
+                    float baseAngle = Angles.angle(dirX, dirY);
+                    float chosenAngle = findClearFeelerAngle(baseAngle, probeDist);
+                    dirX = Mathf.cosDeg(chosenAngle);
+                    dirY = Mathf.sinDeg(chosenAngle);
+                }
+            }
+
+            tmpMove.set(dirX * speed, dirY * speed);
         }else{
             tmpMove.setZero();
         }
@@ -474,6 +550,53 @@ public class TacticalUnitAI extends AIController{
                 unit.movePref(tmpMove);
             }
         }
+    }
+
+    /** O(1) passability probe along a candidate unit direction (1 and 2 steps ahead). */
+    private boolean isLocalStepClear(float dirX, float dirY, float probeDist){
+        int tx1 = World.toTile(unit.x + dirX * probeDist);
+        int ty1 = World.toTile(unit.y + dirY * probeDist);
+        if(!isTileLocallyPassable(tx1, ty1)) return false;
+
+        int tx2 = World.toTile(unit.x + dirX * (probeDist * 0.55f));
+        int ty2 = World.toTile(unit.y + dirY * (probeDist * 0.55f));
+        return (tx2 == tx1 && ty2 == ty1) || isTileLocallyPassable(tx2, ty2);
+    }
+
+    private boolean isTileLocallyPassable(int tx, int ty){
+        if(unit.canPass(tx, ty)) return true;
+        // Allow committed breachers to keep pushing against hostile walls
+        if(squad != null && (squad.breachCommitmentLocked || squad.isCurrentWaypointBreach())){
+            Tile t = world.tile(tx, ty);
+            if(t != null && t.build != null && t.build.team != unit.team && t.build.team != Team.derelict){
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Picks the smallest-deviation clear steering angle around an immediate obstacle without oscillation. */
+    private float findClearFeelerAngle(float baseAngle, float probeDist){
+        int preferred = sidestepSign >= 0 ? 1 : -1;
+        // Check +-35 deg, +-65 deg, +-100 deg; prefer locked side first to avoid left/right jitter
+        for(int i = 0; i < FEELER_OFFSETS.length; i++){
+            float angA = baseAngle + preferred * FEELER_OFFSETS[i];
+            if(isLocalStepClear(Mathf.cosDeg(angA), Mathf.sinDeg(angA), probeDist)){
+                if(sidestepLockTimer <= 0f){
+                    sidestepLockTimer = 20f;
+                }
+                return angA;
+            }
+            float angB = baseAngle - preferred * FEELER_OFFSETS[i];
+            if(isLocalStepClear(Mathf.cosDeg(angB), Mathf.sinDeg(angB), probeDist)){
+                if(sidestepLockTimer <= 0f){
+                    sidestepSign = -preferred;
+                    sidestepLockTimer = 20f;
+                }
+                return angB;
+            }
+        }
+        return baseAngle + preferred * 125f;
     }
 
     /** Computes O(1) bounded peer-separation force against up to 6 squadmates. */

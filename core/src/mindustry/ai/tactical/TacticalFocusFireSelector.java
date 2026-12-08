@@ -32,6 +32,8 @@ import mindustry.world.blocks.units.*;
 public final class TacticalFocusFireSelector{
     /** Focus-fire re-evaluation cadence in ticks (~0.35s at 60 FPS). */
     public static final float FOCUS_REFRESH_TICKS = 21f;
+    /** Cooldown when a scan found no targets in range (~0.40s) to prevent 60Hz per-unit rescan storms. */
+    public static final float EMPTY_FOCUS_REFRESH_TICKS = 24f;
 
     /** Reusable single-threaded scratch state to avoid lambda allocation or mutable capture. */
     private static final class ScanScratch{
@@ -88,7 +90,8 @@ public final class TacticalFocusFireSelector{
     public static @Nullable Teamc refreshSquadFocusIfDue(EnemySquad squad, Team aiTeam){
         if(squad == null || aiTeam == null || squad.members.size == 0) return null;
 
-        Teamc cur = squad.sharedFocusTarget;
+        Teamc prev = squad.sharedFocusTarget;
+        Teamc cur = prev;
         boolean currentValid = isValidHostileTarget(cur, aiTeam, squad.canHitAir, squad.canHitGround);
         if(!currentValid){
             squad.sharedFocusTarget = null;
@@ -100,15 +103,25 @@ public final class TacticalFocusFireSelector{
         if(cur != null){
             float dx = cur.getX() - squad.centroidX;
             float dy = cur.getY() - squad.centroidY;
-            if(dx * dx + dy * dy > (searchRadius + 80f) * (searchRadius + 80f)){
+            float maxDist = searchRadius + 80f;
+            if(dx * dx + dy * dy > maxDist * maxDist){
                 currentValid = false;
                 squad.sharedFocusTarget = null;
                 cur = null;
             }
         }
 
-        // Skip scan if lock is still fresh and valid
-        if(currentValid && (now - squad.focusRefreshTime) < FOCUS_REFRESH_TICKS){
+        // Handle Time.time wrap/reset across save loads safely
+        float elapsed = now - squad.focusRefreshTime;
+        if(elapsed < -60f){
+            elapsed = FOCUS_REFRESH_TICKS + 1f;
+        }
+
+        // Immediate re-acquire ONLY when a previously valid target just died/left range;
+        // otherwise strictly enforce squad-level cooldown even when cur == null (fixes 60Hz rescan storm).
+        boolean targetJustLost = (prev != null && !currentValid);
+        float cooldown = currentValid ? FOCUS_REFRESH_TICKS : EMPTY_FOCUS_REFRESH_TICKS;
+        if(!targetJustLost && elapsed < cooldown){
             return cur;
         }
 
@@ -131,10 +144,12 @@ public final class TacticalFocusFireSelector{
             if(flying && !SCRATCH.canHitAir) return;
             if(!flying && !SCRATCH.canHitGround) return;
 
-            float dist = (float)Math.hypot(u.x - SCRATCH.cx, u.y - SCRATCH.cy);
+            float dx = u.x - SCRATCH.cx;
+            float dy = u.y - SCRATCH.cy;
+            float dist = (float)Math.sqrt(dx * dx + dy * dy);
             boolean isSupport = isSupportUnit(u);
-            int tier = u.type != null ? SectorTroopAirliftManager.classifyUnitTier(u.type) : 1;
-            float dps = u.type != null ? Math.max(0f, u.type.estimateDps()) : 0f;
+            int tier = u.type != null ? TacticalUnitProfile.getCachedUnitTier(u.type) : 1;
+            float dps = TacticalUnitProfile.getCachedEstimatedDps(u.type);
 
             float score = TacticalMicroPolicy.scoreUnitFocusPriority(isSupport, tier, u.healthf(), dps, dist);
             if(SCRATCH.preferUnits){
@@ -157,14 +172,18 @@ public final class TacticalFocusFireSelector{
 
                 BuildingCategory cat = classifyBuildingCategory(b);
                 float turretDps = estimateActiveTurretDps(b);
-                float dist = (float)Math.hypot(b.x - SCRATCH.cx, b.y - SCRATCH.cy);
+                float dx = b.x - SCRATCH.cx;
+                float dy = b.y - SCRATCH.cy;
+                float distSq = dx * dx + dy * dy;
+                float dist = (float)Math.sqrt(distSq);
 
                 float score = TacticalMicroPolicy.scoreBuildingFocusPriority(
                     SCRATCH.role, cat, b.healthf(), turretDps, dist
                 );
                 if(SCRATCH.breachMode && b.block instanceof Wall){
-                    float wpDist = (float)Math.hypot(b.x - SCRATCH.wpX, b.y - SCRATCH.wpY);
-                    if(dist <= 115f || wpDist <= 72f){
+                    float wdx = b.x - SCRATCH.wpX;
+                    float wdy = b.y - SCRATCH.wpY;
+                    if(distSq <= 115f * 115f || (wdx * wdx + wdy * wdy) <= 72f * 72f){
                         score += 165f;
                     }
                 }
@@ -204,7 +223,9 @@ public final class TacticalFocusFireSelector{
             boolean mSupport = (m.controller() instanceof TacticalUnitAI)
                 && ((TacticalUnitAI)m.controller()).profile.isSupportEscort;
             if(!mSupport){
-                float score = m.maxHealth - (float)Math.hypot(m.x - self.x, m.y - self.y) * 1.5f;
+                float dx = m.x - self.x;
+                float dy = m.y - self.y;
+                float score = m.maxHealth - (float)Math.sqrt(dx * dx + dy * dy) * 1.5f;
                 if(score > bestFrontScore){
                     bestFrontScore = score;
                     bestFrontliner = m;
@@ -288,16 +309,7 @@ public final class TacticalFocusFireSelector{
 
     private static boolean isSupportUnit(Unit u){
         if(u == null || u.type == null) return false;
-        if(u.type.canHeal) return true;
-        if(u.controller() instanceof DefenderAI) return true;
-        if(u.type.abilities != null){
-            for(int i = 0; i < u.type.abilities.size; i++){
-                Ability a = u.type.abilities.get(i);
-                if(a instanceof RepairFieldAbility || a instanceof ForceFieldAbility || a instanceof StatusFieldAbility){
-                    return true;
-                }
-            }
-        }
-        return false;
+        if(TacticalUnitProfile.hasCachedSupportTrait(u.type)) return true;
+        return u.controller() instanceof DefenderAI;
     }
 }

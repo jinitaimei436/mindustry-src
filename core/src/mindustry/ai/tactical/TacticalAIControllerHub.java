@@ -34,6 +34,8 @@ import static mindustry.Vars.*;
 public final class TacticalAIControllerHub{
     /** Client preference key controlling optional HUD notices when the AI switches tactical doctrine (M4). */
     public static final String SETTING_DOCTRINE_NOTICE = "enemyaitacticnotice";
+    /** Dev setting key controlling lightweight world & HUD visualization of experimental tactical AI logic. */
+    public static final String SETTING_DEBUG_VISUALIZE = "enemyaitacticdebug";
     private static final int MAX_TEAMS = 256;
     private static final TacticalAIControllerHub INSTANCE = new TacticalAIControllerHub();
 
@@ -60,6 +62,7 @@ public final class TacticalAIControllerHub{
     }
 
     private final TeamTacticalContext[] teamContexts = new TeamTacticalContext[MAX_TEAMS];
+    private final Seq<TeamTacticalContext> createdContexts = new Seq<>(false, 4);
     private final Seq<TeamTacticalContext> activeContextsScratch = new Seq<>(false, 4);
     private int pathRoundRobinCursor = 0;
     private boolean eventsRegistered = false;
@@ -190,14 +193,30 @@ public final class TacticalAIControllerHub{
         return ctx != null ? ctx.pathSolver : null;
     }
 
+    /** Read-only lookup for debug visualization; never lazily creates a team context. */
+    public @Nullable TacticalFieldGrid getFieldGridIfCreated(@Nullable Team team){
+        if(team == null) return null;
+        int id = team.id;
+        if(id < 0 || id >= MAX_TEAMS) return null;
+        TeamTacticalContext ctx = teamContexts[id];
+        return ctx != null ? ctx.grid : null;
+    }
+
+    /** Read-only lookup for debug visualization; never lazily creates a team context. */
+    public @Nullable EnemyTheaterCommander getCommanderIfCreated(@Nullable Team team){
+        if(team == null) return null;
+        int id = team.id;
+        if(id < 0 || id >= MAX_TEAMS) return null;
+        TeamTacticalContext ctx = teamContexts[id];
+        return ctx != null ? ctx.commander : null;
+    }
+
     /** Clears all per-team perception grids, scanners, commanders, and queued path requests. */
     public void resetAll(){
         activeContextsScratch.clear();
         pathRoundRobinCursor = 0;
-        for(int i = 0; i < teamContexts.length; i++){
-            if(teamContexts[i] != null){
-                teamContexts[i].reset();
-            }
+        for(int i = 0; i < createdContexts.size; i++){
+            createdContexts.get(i).reset();
         }
     }
 
@@ -209,6 +228,7 @@ public final class TacticalAIControllerHub{
         if(ctx == null){
             ctx = new TeamTacticalContext(team);
             teamContexts[id] = ctx;
+            createdContexts.add(ctx);
         }
         return ctx;
     }
@@ -233,6 +253,18 @@ public final class TacticalAIControllerHub{
             ctx.grid.recordCasualty(dead.x, dead.y, penalty);
             ctx.commander.recordUnitDeathForensics(dead);
         });
+        Events.on(TileChangeEvent.class, e -> {
+            if(e == null || e.tile == null || createdContexts.size == 0) return;
+            if(world != null && world.isGenerating()) return;
+            if(!isActiveForGame()) return;
+
+            int tx = e.tile.x;
+            int ty = e.tile.y;
+            int size = e.tile.block() != null ? e.tile.block().size : 1;
+            for(int i = 0; i < createdContexts.size; i++){
+                createdContexts.get(i).scanner.markTileDirty(tx, ty, size);
+            }
+        });
         Events.on(BlockBuildEndEvent.class, e -> {
             if(!isActiveForGame() || e == null || e.tile == null || e.team == null) return;
             if(e.team == Team.derelict || e.team.isAI()) return;
@@ -240,15 +272,17 @@ public final class TacticalAIControllerHub{
             float wx = e.tile.worldx();
             float wy = e.tile.worldy();
             Block blk = e.tile.block();
+            int size = blk != null ? blk.size : 1;
             float heat = e.breaking ? 24f : 18f;
             if(blk instanceof Wall || blk instanceof BaseTurret){
                 heat *= 1.35f;
             }
 
-            for(int i = 0; i < teamContexts.length; i++){
-                TeamTacticalContext ctx = teamContexts[i];
-                if(ctx != null && ctx.grid.getCellCount() > 0){
+            for(int i = 0; i < createdContexts.size; i++){
+                TeamTacticalContext ctx = createdContexts.get(i);
+                if(ctx.grid.getCellCount() > 0){
                     ctx.grid.recordBuildChurnEvent(wx, wy, e.breaking, heat);
+                    ctx.scanner.markTileDirty(e.tile.x, e.tile.y, size);
                 }
             }
         });

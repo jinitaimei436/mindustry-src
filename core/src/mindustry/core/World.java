@@ -36,6 +36,11 @@ public class World{
 
     private boolean generating, invalidMap;
     private ObjectMap<Map, Runnable> customMapLoaders = new ObjectMap<>();
+    /** Lazy per-tile cache for numbered-sector polygon+noise darkness (0..127, -1 = uncomputed). */
+    private @Nullable byte[] sectorDarknessCache;
+    private @Nullable Sector cachedDarknessSector;
+    private int cachedDarknessW, cachedDarknessH, cachedDarknessSides;
+    private float cachedDarknessOffset, cachedDarknessCos, cachedDarknessSin, cachedDarknessLength;
 
     public World(){
         Events.on(TileChangeEvent.class, e -> tileChanges ++);
@@ -193,6 +198,7 @@ public class World{
      */
     public Tiles resize(int width, int height){
         clearBuildings();
+        cachedDarknessSector = null;
 
         if(tiles.width != width || tiles.height != height){
             tiles = new Tiles(width, height);
@@ -263,7 +269,7 @@ public class World{
     }
 
     public void loadSector(Sector sector, WorldParams params){
-        setSectorRules(sector, params.saveInfo);
+        setSectorRules(sector, params.saveInfo, false);
 
         int size = sector.getSize();
         loadGenerator(size, size, tiles -> {
@@ -289,7 +295,7 @@ public class World{
         }
 
         //reset rules
-        setSectorRules(sector, params.saveInfo);
+        setSectorRules(sector, params.saveInfo, true);
 
         if(state.rules.defaultTeam.core() != null){
             sector.info.spawnPosition = state.rules.defaultTeam.core().pos();
@@ -297,38 +303,45 @@ public class World{
     }
 
     private void setSectorRules(Sector sector, boolean saveInfo){
+        setSectorRules(sector, saveInfo, true);
+    }
+
+    private void setSectorRules(Sector sector, boolean saveInfo, boolean scanResources){
         state.map = new Map(StringMap.of("name", sector.preset == null ? sector.planet.localizedName + "; Sector " + sector.id : sector.preset.localizedName));
         state.rules.sector = sector;
 
-        sector.planet.generator.addWeather(sector, state.rules);
+        if(scanResources){
+            sector.planet.generator.addWeather(sector, state.rules);
 
-        ObjectSet<UnlockableContent> content = new ObjectSet<>();
+            ObjectSet<UnlockableContent> content = new ObjectSet<>();
 
-        //resources can be outside area
-        boolean border = state.rules.limitMapArea;
-        state.rules.limitMapArea = false;
+            //resources can be outside area
+            boolean border = state.rules.limitMapArea;
+            state.rules.limitMapArea = false;
 
-        for(Tile tile : tiles){
-            if(getDarkness(tile.x, tile.y) >= 3){
-                continue;
+            for(Tile tile : tiles){
+                if(getDarkness(tile.x, tile.y) >= 3){
+                    continue;
+                }
+
+                Liquid liquid = tile.floor().liquidDrop;
+                if(tile.floor().itemDrop != null && !tile.block().isStatic()) content.add(tile.floor().itemDrop);
+                if(tile.overlay().itemDrop != null && !tile.block().isStatic()) content.add(tile.overlay().itemDrop);
+                if(tile.wallDrop() != null) content.add(tile.wallDrop());
+                if(liquid != null && !tile.block().isStatic()) content.add(liquid);
             }
+            state.rules.limitMapArea = border;
 
-            Liquid liquid = tile.floor().liquidDrop;
-            if(tile.floor().itemDrop != null && !tile.block().isStatic()) content.add(tile.floor().itemDrop);
-            if(tile.overlay().itemDrop != null && !tile.block().isStatic()) content.add(tile.overlay().itemDrop);
-            if(tile.wallDrop() != null) content.add(tile.wallDrop());
-            if(liquid != null && !tile.block().isStatic()) content.add(liquid);
+            sector.info.resources = content.toSeq();
+            sector.info.resources.sort(Structs.comps(Structs.comparing(Content::getContentType), Structs.comparingInt(c -> c.id)));
         }
-        state.rules.limitMapArea = border;
 
         state.rules.cloudColor = sector.planet.landCloudColor;
         state.rules.env = sector.planet.defaultEnv;
         state.rules.planet = sector.planet;
         sector.planet.applyRules(state.rules, !saveInfo);
-        sector.info.resources = content.toSeq();
-        sector.info.resources.sort(Structs.comps(Structs.comparing(Content::getContentType), Structs.comparingInt(c -> c.id)));
 
-        if(saveInfo){
+        if(saveInfo && scanResources){
             sector.saveInfo();
         }
     }
@@ -503,24 +516,23 @@ public class World{
         }
 
         if(state.hasSector() && state.getSector().preset == null){
-            int circleBlend = 5;
-            //quantized angle
-            float offset = state.getSector().rect.rotation + 90;
-            float angle = Angles.angle(x, y, tiles.width/2, tiles.height/2) + offset;
-            //polygon sides, depends on sector
-            int sides = state.getSector().tile.corners.length;
-            float step = 360f / sides;
-            //prev and next angles of poly
-            float prev = Mathf.round(angle, step);
-            float next = prev + step;
-            //raw line length to be translated
-            float length = state.getSector().getSize()/2f;
-            float rawDst = Intersector.distanceLinePoint(Tmp.v1.trns(prev, length), Tmp.v2.trns(next, length), Tmp.v3.set(x - tiles.width/2, y - tiles.height/2).rotate(offset)) / Mathf.sqrt3 - 1;
-
-            //noise
-            rawDst += Noise.noise(x, y, 11f, 7f) + Noise.noise(x, y, 22f, 15f);
-
-            int circleDst = (int)(rawDst - (length - circleBlend));
+            Sector sector = state.getSector();
+            int w = tiles.width, h = tiles.height;
+            int circleDst;
+            if(w > 0 && h > 0 && x >= 0 && y >= 0 && x < w && y < h){
+                ensureSectorDarknessCache(sector, w, h);
+                int idx = x + y * w;
+                byte cached = sectorDarknessCache[idx];
+                if(cached == -1){
+                    int computed = computeNumberedSectorDarkness(x, y, w, h);
+                    cached = (byte)(computed <= 0 ? 0 : (computed > 127 ? 127 : computed));
+                    sectorDarknessCache[idx] = cached;
+                }
+                circleDst = cached;
+            }else{
+                ensureSectorDarknessCache(sector, w, h);
+                circleDst = computeNumberedSectorDarkness(x, y, w, h);
+            }
             if(circleDst > 0){
                 dark = Math.max(circleDst, dark);
             }
@@ -532,6 +544,53 @@ public class World{
         }
 
         return dark;
+    }
+
+    private void ensureSectorDarknessCache(Sector sector, int w, int h){
+        if(sectorDarknessCache != null && cachedDarknessSector == sector && cachedDarknessW == w && cachedDarknessH == h){
+            return;
+        }
+        cachedDarknessSector = sector;
+        cachedDarknessW = w;
+        cachedDarknessH = h;
+        cachedDarknessSides = sector.tile.corners.length;
+        cachedDarknessOffset = sector.rect.rotation + 90f;
+        cachedDarknessCos = Mathf.cosDeg(cachedDarknessOffset);
+        cachedDarknessSin = Mathf.sinDeg(cachedDarknessOffset);
+        cachedDarknessLength = sector.getSize() / 2f;
+
+        int needed = Math.max(0, w * h);
+        if(needed > 0){
+            if(sectorDarknessCache == null || sectorDarknessCache.length < needed){
+                sectorDarknessCache = new byte[needed];
+            }
+            java.util.Arrays.fill(sectorDarknessCache, 0, needed, (byte)-1);
+        }
+    }
+
+    private int computeNumberedSectorDarkness(int x, int y, int w, int h){
+        int circleBlend = 5;
+        int halfW = w / 2, halfH = h / 2;
+        float angle = Angles.angle(x, y, halfW, halfH) + cachedDarknessOffset;
+        float step = 360f / cachedDarknessSides;
+        float prev = Mathf.round(angle, step);
+        float next = prev + step;
+        float dx = x - halfW, dy = y - halfH;
+        float rx = dx * cachedDarknessCos - dy * cachedDarknessSin;
+        float ry = dx * cachedDarknessSin + dy * cachedDarknessCos;
+        float rawDst = Intersector.distanceLinePoint(
+            Tmp.v1.trns(prev, cachedDarknessLength),
+            Tmp.v2.trns(next, cachedDarknessLength),
+            Tmp.v3.set(rx, ry)
+        ) / Mathf.sqrt3 - 1f;
+
+        float threshold = cachedDarknessLength - circleBlend;
+        // Max sum of Noise(11, 7) + Noise(22, 15) is strictly <= 22; skip both noise calls for deep interior tiles.
+        if(rawDst + 26f < threshold){
+            return 0;
+        }
+        rawDst += Noise.noise(x, y, 11f, 7f) + Noise.noise(x, y, 22f, 15f);
+        return (int)(rawDst - threshold);
     }
 
     public static void raycastEachWorld(float x0, float y0, float x1, float y1, Raycaster cons){

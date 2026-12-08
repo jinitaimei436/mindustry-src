@@ -15,6 +15,8 @@ public class CampaignRules{
     public boolean rtsAI;
     /** Serpulo-only experimental tactical enemy AI; enabling forces rtsAI off. */
     public boolean experimentalTacticalAI;
+    /** Show HUD warning when the experimental AI commander switches global tactical doctrine. */
+    public boolean enemyTacticalShiftNotice;
     public boolean clearSectorOnLose;
     public boolean pauseDisabled;
     /** Retained for save JSON backward compatibility; real-time global settlement is always active. */
@@ -37,6 +39,7 @@ public class CampaignRules{
         boolean expEnabled = isSerpulo && experimentalTacticalAI;
         boolean expSwapped = rules.experimentalTacticalAi != expEnabled;
         rules.experimentalTacticalAi = expEnabled;
+        rules.enemyTacticalShiftNotice = expEnabled && enemyTacticalShiftNotice;
 
         boolean rtsSwapped = false;
         if(planet != null && planet.showRtsAIRule){

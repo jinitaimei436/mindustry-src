@@ -98,6 +98,10 @@ public class EnemyTheaterCommander{
     // Preallocated zero-GC scratch structures
     private final OwnCoreRecord[] ownCores = new OwnCoreRecord[MAX_TRACKED_CORES];
     private int ownCoreCount = 0;
+    private final int[] cachedOwnCoreIndustrialCounts = new int[MAX_TRACKED_CORES];
+    private float lastOwnIndustryScanSec = -60f;
+    private int lastOwnBuildingCount = -1;
+    private int lastOwnCoreCount = -1;
     private final HostileCoreRecord[] hostileCores = new HostileCoreRecord[MAX_TRACKED_CORES];
     private int hostileCoreCount = 0;
 
@@ -156,10 +160,18 @@ public class EnemyTheaterCommander{
         return forensics;
     }
 
+    public ShiftReason getLastShiftReason(){
+        return lastShiftReason;
+    }
+
+    public Team getAiTeam(){
+        return aiTeam;
+    }
+
     /** Records an AI unit death into the M4 3-cause casualty forensics ledger. */
     public void recordUnitDeathForensics(@Nullable Unit dead){
         if(dead == null || grid.getCellCount() <= 0) return;
-        int tier = dead.type != null ? Math.max(1, SectorTroopAirliftManager.classifyUnitTier(dead.type)) : 1;
+        int tier = dead.type != null ? Math.max(1, TacticalUnitProfile.getCachedUnitTier(dead.type)) : 1;
         float power = TacticalStrategyPolicy.computeUnitCombatPower(tier);
         int cx = grid.worldToCellX(dead.x);
         int cy = grid.worldToCellY(dead.y);
@@ -180,6 +192,9 @@ public class EnemyTheaterCommander{
         nextSquadId = 1;
         evalAccumulatorTicks = 0f;
         ownCoreCount = 0;
+        lastOwnIndustryScanSec = -60f;
+        lastOwnBuildingCount = -1;
+        lastOwnCoreCount = -1;
         hostileCoreCount = 0;
         totalHostileSurvivors = 0;
         playerCorelessHuntActive = false;
@@ -340,14 +355,14 @@ public class EnemyTheaterCommander{
         }
     }
 
-    /** Displays a subtle HUD toast when the player explicitly enabled "敌方AI策略转换提示" in Settings. */
+    /** Displays an in-game HUD alert when "敌方变换战术提示" is enabled in Campaign Difficulty rules. */
     private void maybeNotifyDoctrineShift(TheaterDoctrine doctrine, ShiftReason reason){
-        if(headless || ui == null || ui.hudfrag == null || Core.settings == null) return;
-        if(!Core.settings.getBool(TacticalAIControllerHub.SETTING_DOCTRINE_NOTICE, false)) return;
-        if(theaterClockSec - lastNoticeTimeSec < 15f) return;
+        if(headless || ui == null || ui.hudfrag == null || state == null || state.rules == null) return;
+        if(!state.rules.enemyTacticalShiftNotice) return;
+        if(theaterClockSec - lastNoticeTimeSec < 6f) return;
 
         lastNoticeTimeSec = theaterClockSec;
-        ui.hudfrag.showToast(Icon.warning, TacticalDoctrinePolicy.formatDoctrineNoticeZh(doctrine, reason));
+        ui.hudfrag.showToast(Icon.warning, TacticalDoctrinePolicy.DOCTRINE_SHIFT_ALERT_ZH);
     }
 
     /** Evaluates every AI-owned core and returns index of highest-urgency threatened core (or -1). */
@@ -380,26 +395,45 @@ public class EnemyTheaterCommander{
 
         if(ownCoreCount == 0) return -1;
 
-        // Single pass over own buildings to measure industrial hub weight around each core
-        if(ownData.buildings != null){
-            float rSq = OWN_CORE_INDUSTRY_RADIUS * OWN_CORE_INDUSTRY_RADIUS;
-            for(int i = 0; i < ownData.buildings.size; i++){
-                Building b = ownData.buildings.get(i);
-                if(b == null || !b.isValid() || b.block == null) continue;
-                Block blk = b.block;
-                if(!(blk instanceof UnitFactory || blk instanceof Reconstructor
-                    || blk instanceof PowerGenerator || blk instanceof BaseTurret)){
-                    continue;
-                }
-                for(int c = 0; c < ownCoreCount; c++){
-                    OwnCoreRecord rec = ownCores[c];
-                    float dx = b.x - rec.x;
-                    float dy = b.y - rec.y;
-                    if(dx * dx + dy * dy <= rSq){
-                        rec.nearbyIndustrialCount++;
+        // Measure industrial hub weight around each core via pre-indexed buildingTypes (recounted on change or every 8s)
+        int curBuildCount = ownData.buildings != null ? ownData.buildings.size : 0;
+        boolean needIndustryScan = (ownCoreCount != lastOwnCoreCount)
+            || (curBuildCount != lastOwnBuildingCount)
+            || (theaterClockSec - lastOwnIndustryScanSec >= 8f);
+        if(needIndustryScan){
+            lastOwnCoreCount = ownCoreCount;
+            lastOwnBuildingCount = curBuildCount;
+            lastOwnIndustryScanSec = theaterClockSec;
+            for(int c = 0; c < ownCoreCount; c++){
+                cachedOwnCoreIndustrialCounts[c] = 0;
+            }
+            if(ownData.buildingTypes != null){
+                float rSq = OWN_CORE_INDUSTRY_RADIUS * OWN_CORE_INDUSTRY_RADIUS;
+                for(ObjectMap.Entry<Block, Seq<Building>> entry : ownData.buildingTypes.entries()){
+                    Block blk = entry.key;
+                    if(!(blk instanceof UnitFactory || blk instanceof Reconstructor
+                        || blk instanceof PowerGenerator || blk instanceof BaseTurret)){
+                        continue;
+                    }
+                    Seq<Building> list = entry.value;
+                    if(list == null) continue;
+                    for(int i = 0; i < list.size; i++){
+                        Building b = list.get(i);
+                        if(b == null || !b.isValid()) continue;
+                        for(int c = 0; c < ownCoreCount; c++){
+                            OwnCoreRecord rec = ownCores[c];
+                            float dx = b.x - rec.x;
+                            float dy = b.y - rec.y;
+                            if(dx * dx + dy * dy <= rSq){
+                                cachedOwnCoreIndustrialCounts[c]++;
+                            }
+                        }
                     }
                 }
             }
+        }
+        for(int c = 0; c < ownCoreCount; c++){
+            ownCores[c].nearbyIndustrialCount = cachedOwnCoreIndustrialCounts[c];
         }
 
         // Measure local friendly combat power already near each own core
@@ -504,34 +538,42 @@ public class EnemyTheaterCommander{
                 }
             }
 
-            // Detect constructing cores and prime high-value backline targets for FLANK_RAID
+            // Detect constructing cores and prime high-value backline targets via pre-indexed buildingTypes
             float bestBacklineScore = 0f;
-            if(playerData.buildings != null){
-                for(int i = 0; i < playerData.buildings.size; i++){
-                    Building b = playerData.buildings.get(i);
-                    if(b == null || !b.isValid() || b.block == null) continue;
+            if(playerData.buildingTypes != null){
+                for(ObjectMap.Entry<Block, Seq<Building>> entry : playerData.buildingTypes.entries()){
+                    Block blk = entry.key;
+                    Seq<Building> list = entry.value;
+                    if(blk == null || list == null || list.size == 0) continue;
 
-                    if(b instanceof ConstructBlock.ConstructBuild){
-                        float cv = TacticalWorldScanner.evaluateBuildingTargetValue(b);
-                        if(cv >= TacticalFieldGrid.VALUE_CONSTRUCTING_CORE && hostileCoreCount < MAX_TRACKED_CORES){
-                            addHostileCoreRecord(b.x, b.y, b.healthf(), cv, true, refX, refY);
+                    if(blk instanceof ConstructBlock){
+                        for(int i = 0; i < list.size; i++){
+                            Building b = list.get(i);
+                            if(b == null || !b.isValid()) continue;
+                            float cv = TacticalWorldScanner.evaluateBuildingTargetValue(b);
+                            if(cv >= TacticalFieldGrid.VALUE_CONSTRUCTING_CORE && hostileCoreCount < MAX_TRACKED_CORES){
+                                addHostileCoreRecord(b.x, b.y, b.healthf(), cv, true, refX, refY);
+                            }
                         }
                         continue;
                     }
 
-                    Block blk = b.block;
                     if(blk instanceof SurgeSectorPowerHub || blk instanceof NuclearReactor
                         || blk instanceof ImpactReactor || blk instanceof TroopLaunchPad){
-                        int cx = grid.worldToCellX(b.x);
-                        int cy = grid.worldToCellY(b.y);
-                        float airThreat = grid.sampleAreaThreat(TacticalDomain.AIR, cx, cy, 2);
-                        float val = TacticalWorldScanner.evaluateBuildingTargetValue(b);
-                        float score = val / (1f + airThreat * 0.06f);
-                        if(score > bestBacklineScore){
-                            bestBacklineScore = score;
-                            hasSecondaryBacklineTarget = true;
-                            secondaryBacklineX = b.x;
-                            secondaryBacklineY = b.y;
+                        for(int i = 0; i < list.size; i++){
+                            Building b = list.get(i);
+                            if(b == null || !b.isValid()) continue;
+                            int cx = grid.worldToCellX(b.x);
+                            int cy = grid.worldToCellY(b.y);
+                            float airThreat = grid.sampleAreaThreat(TacticalDomain.AIR, cx, cy, 2);
+                            float val = TacticalWorldScanner.evaluateBuildingTargetValue(b);
+                            float score = val / (1f + airThreat * 0.06f);
+                            if(score > bestBacklineScore){
+                                bestBacklineScore = score;
+                                hasSecondaryBacklineTarget = true;
+                                secondaryBacklineX = b.x;
+                                secondaryBacklineY = b.y;
+                            }
                         }
                     }
                 }
@@ -585,7 +627,9 @@ public class EnemyTheaterCommander{
         int cy = grid.worldToCellY(y);
         rec.areaThreat = grid.sampleAreaThreat(TacticalDomain.GROUND, cx, cy, 3);
         float cas = grid.getCasualty(cx, cy);
-        float dist = (float)Math.hypot(x - refX, y - refY);
+        float dx = x - refX;
+        float dy = y - refY;
+        float dist = (float)Math.sqrt(dx * dx + dy * dy);
         rec.vulnerabilityScore = TacticalStrategyPolicy.scorePlayerCoreVulnerability(
             strategicValue, rec.areaThreat, cas, dist
         );
@@ -745,10 +789,11 @@ public class EnemyTheaterCommander{
                             defendingSquadCount++;
                             continue;
                         }
-                        float dist = (float)Math.hypot(sq.centroidX - threatened.x, sq.centroidY - threatened.y);
+                        float dx = sq.centroidX - threatened.x;
+                        float dy = sq.centroidY - threatened.y;
                         // Pass 0: local/rally squads within 380 units; Pass 1: mid-field squads within 760 units
                         float rangeCap = pass == 0 ? 380f : 760f;
-                        if(dist <= rangeCap){
+                        if(dx * dx + dy * dy <= rangeCap * rangeCap){
                             sq.assignedCoreSlot = topThreatenedOwnIdx;
                             sq.stagingCoreX = threatened.x;
                             sq.stagingCoreY = threatened.y;
@@ -762,8 +807,9 @@ public class EnemyTheaterCommander{
                 // Expendable outpost: only 1 nearby local squad defends; main army presses base-trade!
                 for(int i = 0; i < squads.size; i++){
                     EnemySquad sq = squads.get(i);
-                    float dist = (float)Math.hypot(sq.centroidX - threatened.x, sq.centroidY - threatened.y);
-                    if(dist <= 260f && sq.state == SquadState.RALLY){
+                    float dx = sq.centroidX - threatened.x;
+                    float dy = sq.centroidY - threatened.y;
+                    if(dx * dx + dy * dy <= 260f * 260f && sq.state == SquadState.RALLY){
                         sq.assignedCoreSlot = topThreatenedOwnIdx;
                         sq.stagingCoreX = threatened.x;
                         sq.stagingCoreY = threatened.y;
@@ -813,8 +859,9 @@ public class EnemyTheaterCommander{
 
             // Handle retreating squads returning to safe core
             if(sq.state == SquadState.RETREAT){
-                float distToRally = (float)Math.hypot(sq.rallyX - sq.centroidX, sq.rallyY - sq.centroidY);
-                if(distToRally <= 140f || sq.stalledSec >= 8f){
+                float rdx = sq.rallyX - sq.centroidX;
+                float rdy = sq.rallyY - sq.centroidY;
+                if(rdx * rdx + rdy * rdy <= 140f * 140f || sq.stalledSec >= 8f){
                     sq.transitionState(SquadState.RALLY, sq.rallyX, sq.rallyY);
                 }
                 continue;
@@ -894,10 +941,13 @@ public class EnemyTheaterCommander{
             }
             offensiveReadyCount++;
 
-            float distToGoal = (float)Math.hypot(sq.targetX - sq.centroidX, sq.targetY - sq.centroidY);
+            float gdx = sq.targetX - sq.centroidX;
+            float gdy = sq.targetY - sq.centroidY;
+            float distToGoalSq = gdx * gdx + gdy * gdy;
             if((sq.role == SquadRole.ASSAULT || sq.role == SquadRole.ARTILLERY)
                 && sq.state == SquadState.FOCUSED_PUSH && !sq.isHoldingForCoordination()){
-                if(distToGoal <= TacticalDoctrinePolicy.BREACH_COMMIT_RANGE_WORLD){
+                float breachRange = TacticalDoctrinePolicy.BREACH_COMMIT_RANGE_WORLD;
+                if(distToGoalSq <= breachRange * breachRange){
                     sq.breachCommitmentLocked = true;
                 }
             }else{
@@ -910,8 +960,9 @@ public class EnemyTheaterCommander{
                     sq.clearCoordination();
                 }
             }else if(sq.coordMode == CoordMode.FEINT_HOLD || sq.coordMode == CoordMode.STAGING_SYNC){
-                float distToStage = (float)Math.hypot(sq.stagingX - sq.centroidX, sq.stagingY - sq.centroidY);
-                if(!sq.arrivedAtStaging && distToStage <= 96f){
+                float sdx = sq.stagingX - sq.centroidX;
+                float sdy = sq.stagingY - sq.centroidY;
+                if(!sq.arrivedAtStaging && sdx * sdx + sdy * sdy <= 96f * 96f){
                     sq.arrivedAtStaging = true;
                     sq.holdStartPower = Math.max(1f, sq.currentCombatPower);
                 }
@@ -952,8 +1003,9 @@ public class EnemyTheaterCommander{
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
             if(sq.coordMode != CoordMode.NONE) continue;
-            float dist = (float)Math.hypot(sq.targetX - sq.centroidX, sq.targetY - sq.centroidY);
-            if(dist < 260f) continue;
+            float dx = sq.targetX - sq.centroidX;
+            float dy = sq.targetY - sq.centroidY;
+            if(dx * dx + dy * dy < 260f * 260f) continue;
 
             if(feintRaider == null && sq.state == SquadState.FLANK_RAID){
                 feintRaider = sq;
@@ -990,8 +1042,9 @@ public class EnemyTheaterCommander{
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
             if(sq.coordMode != CoordMode.NONE || sq.state != SquadState.FOCUSED_PUSH) continue;
-            float dist = (float)Math.hypot(sq.targetX - sq.centroidX, sq.targetY - sq.centroidY);
-            if(dist < 260f) continue;
+            float dx = sq.targetX - sq.centroidX;
+            float dy = sq.targetY - sq.centroidY;
+            if(dx * dx + dy * dy < 260f * 260f) continue;
             if(firstPush == null){
                 firstPush = sq;
             }else{
@@ -1121,7 +1174,9 @@ public class EnemyTheaterCommander{
                 sq.canHitAir, sq.canHitGround, sq.domain, cl.domain
             );
             if(match < 0f) continue;
-            float dist = (float)Math.hypot(cl.sampleX - sq.centroidX, cl.sampleY - sq.centroidY);
+            float dx = cl.sampleX - sq.centroidX;
+            float dy = cl.sampleY - sq.centroidY;
+            float dist = (float)Math.sqrt(dx * dx + dy * dy);
             float score = match * 100f + cl.count * 2f - dist * 0.04f;
             if(score > bestScore){
                 bestScore = score;

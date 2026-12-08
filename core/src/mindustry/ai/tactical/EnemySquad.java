@@ -87,7 +87,9 @@ public class EnemySquad{
             pathQueued = false;
             pathDirty = false;
             if(result == candidatePath){
-                float distToGoal = (float)Math.hypot(targetX - centroidX, targetY - centroidY);
+                float dx = targetX - centroidX;
+                float dy = targetY - centroidY;
+                float distToGoal = (float)Math.sqrt(dx * dx + dy * dy);
                 boolean keepOld = TacticalDoctrinePolicy.shouldKeepCommittedPath(
                     role, breachCommitmentLocked, committedPathCost, candidatePath.totalCost, distToGoal
                 );
@@ -274,7 +276,9 @@ public class EnemySquad{
             }
         }else{
             rallyElapsedSec = 0f;
-            float distToGoal = (float)Math.hypot(targetX - centroidX, targetY - centroidY);
+            float gdx = targetX - centroidX;
+            float gdy = targetY - centroidY;
+            float distToGoal = (float)Math.sqrt(gdx * gdx + gdy * gdy);
             if(distToGoal < lastTargetDist - 24f){
                 lastTargetDist = distToGoal;
                 stalledSec = 0f;
@@ -384,10 +388,15 @@ public class EnemySquad{
         float activeGoalX = (coordMode == CoordMode.FEINT_HOLD || coordMode == CoordMode.STAGING_SYNC) ? stagingX : targetX;
         float activeGoalY = (coordMode == CoordMode.FEINT_HOLD || coordMode == CoordMode.STAGING_SYNC) ? stagingY : targetY;
 
-        float distSq = (activeGoalX - centroidX) * (activeGoalX - centroidX) + (activeGoalY - centroidY) * (activeGoalY - centroidY);
-        if(distSq <= TacticalFieldGrid.CELL_WORLD_SIZE * TacticalFieldGrid.CELL_WORLD_SIZE){
+        float dx = activeGoalX - centroidX;
+        float dy = activeGoalY - centroidY;
+        float distSq = dx * dx + dy * dy;
+        float skipRadiusSq = state == SquadState.RALLY
+            ? (112f * 112f)
+            : (TacticalFieldGrid.CELL_WORLD_SIZE * TacticalFieldGrid.CELL_WORLD_SIZE);
+        if(distSq <= skipRadiusSq){
             pathDirty = false;
-            pathRefreshCooldownSec = 2.0f;
+            pathRefreshCooldownSec = state == SquadState.RALLY ? 3.0f : 2.0f;
             return;
         }
 
@@ -400,9 +409,12 @@ public class EnemySquad{
             lastLocalBaitHeat = 0f;
         }
 
+        boolean steadyRefresh = !pathDirty && path.length > 0 && path.reachedGoal;
         pathQueued = true;
-        // Stagger refresh interval (2.4s .. 3.4s) across squads to smooth global A* queue load
-        pathRefreshCooldownSec = 2.4f + (id % 5) * 0.25f;
+        // Stagger refresh interval: responsive on dirty/incomplete paths (2.4..3.4s), relaxed when steady (3.6..4.8s)
+        pathRefreshCooldownSec = steadyRefresh
+            ? (3.6f + (id % 5) * 0.30f)
+            : (2.4f + (id % 5) * 0.25f);
 
         boolean useCandidateBuffer = breachCommitmentLocked && path.length > 0 && currentWaypointIndex < path.length;
         TacticalPathResult outBuf = useCandidateBuffer ? candidatePath : path;

@@ -582,7 +582,10 @@ public final class TacticalDoctrinePolicy{
         outXY[1] = targetY + dy * scale;
     }
 
-    /** Formats the concise Chinese HUD strategy-shift notice when the player enables the setting. */
+    /** Player-facing HUD alert displayed when the enemy commander shifts global tactical doctrine. */
+    public static final String DOCTRINE_SHIFT_ALERT_ZH = "敌方似乎制订了新战术，请保持警惕";
+
+    /** Formats the concise Chinese HUD strategy-shift notice (retained for diagnostics and unit tests). */
     public static String formatDoctrineNoticeZh(TheaterDoctrine doctrine, ShiftReason reason){
         String dName = doctrine != null ? doctrine.displayNameZh : "未知";
         String rDesc = reason != null ? reason.descriptionZh : "战况变化";

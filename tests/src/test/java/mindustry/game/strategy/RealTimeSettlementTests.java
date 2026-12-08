@@ -20,7 +20,7 @@ public class RealTimeSettlementTests{
 
     @Test
     void versionForkTagIsV32(){
-        assertEquals("v4.5", Version.forkVersion);
+        assertEquals("v4.6", Version.forkVersion);
     }
 
     @Test

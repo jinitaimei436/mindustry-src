@@ -405,7 +405,9 @@ public class ConstructBlock extends Block{
                 lastBuilder = builder;
             }
 
-            lastConfig = config;
+            if(config != null || lastConfig == null){
+                lastConfig = config;
+            }
 
             boolean infinite = team.rules().infiniteResources || state.rules.infiniteResources;
             if(infinite){
@@ -430,7 +432,9 @@ public class ConstructBlock extends Block{
             if(core != null || pendingCore == null){
                 pendingCore = core;
             }
-            pendingConfig = config;
+            if(config != null || pendingConfig == null){
+                pendingConfig = config;
+            }
             if(pendingBuilder == null || (builder != null && builder.isPlayer())){
                 pendingBuilder = builder;
             }
@@ -481,7 +485,7 @@ public class ConstructBlock extends Block{
                     if(lastBuilder == null) lastBuilder = builder;
                     if(!net.client()){
                         Team buildTeam = builder != null ? builder.team : team;
-                        constructed(tile, current, lastBuilder, (byte)rotation, buildTeam, config);
+                        constructed(tile, current, lastBuilder, (byte)rotation, buildTeam, config != null ? config : lastConfig);
                     }
                 }
             }

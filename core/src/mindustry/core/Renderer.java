@@ -13,6 +13,7 @@ import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
+import mindustry.ai.tactical.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
@@ -434,6 +435,9 @@ public class Renderer implements ApplicationListener{
 
         if(settings.getBool("drawhitboxes")){
             DebugCollisionRenderer.draw();
+        }
+        if(settings.getBool(TacticalAIControllerHub.SETTING_DEBUG_VISUALIZE, false)){
+            TacticalAIDebugRenderer.draw();
         }
 
         Draw.reset();

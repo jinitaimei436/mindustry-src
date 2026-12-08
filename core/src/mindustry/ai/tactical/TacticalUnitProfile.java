@@ -55,6 +55,61 @@ public final class TacticalUnitProfile{
         this.hitSize = hitSize;
     }
 
+    private static final arc.struct.ObjectMap<UnitType, arc.struct.ObjectMap<Class<?>, TacticalUnitProfile>> PROFILE_CACHE = new arc.struct.ObjectMap<>();
+    private static final arc.struct.ObjectMap<UnitType, UnitTypeMeta> META_CACHE = new arc.struct.ObjectMap<>();
+    private static final Class<?> NULL_CONTROLLER_KEY = Void.class;
+
+    private static final class UnitTypeMeta{
+        final float estimatedDps;
+        final int unitTier;
+        final boolean hasSupportTrait;
+
+        UnitTypeMeta(float estimatedDps, int unitTier, boolean hasSupportTrait){
+            this.estimatedDps = estimatedDps;
+            this.unitTier = unitTier;
+            this.hasSupportTrait = hasSupportTrait;
+        }
+    }
+
+    private static UnitTypeMeta getOrComputeMeta(UnitType type){
+        UnitTypeMeta meta = META_CACHE.get(type);
+        if(meta != null) return meta;
+
+        float dps = Math.max(0f, type.estimateDps());
+        int tier = SectorTroopAirliftManager.classifyUnitTier(type);
+        boolean supportTrait = type.canHeal;
+        if(!supportTrait && type.abilities != null){
+            for(int i = 0; i < type.abilities.size; i++){
+                Ability a = type.abilities.get(i);
+                if(a instanceof RepairFieldAbility || a instanceof ForceFieldAbility || a instanceof StatusFieldAbility){
+                    supportTrait = true;
+                    break;
+                }
+            }
+        }
+        meta = new UnitTypeMeta(dps, tier, supportTrait);
+        META_CACHE.put(type, meta);
+        return meta;
+    }
+
+    /** Returns cached {@link UnitType#estimateDps()} (clamped >= 0) without re-iterating weapon arrays. */
+    public static float getCachedEstimatedDps(@Nullable UnitType type){
+        if(type == null) return 0f;
+        return getOrComputeMeta(type).estimatedDps;
+    }
+
+    /** Returns cached {@link SectorTroopAirliftManager#classifyUnitTier(UnitType)} result. */
+    public static int getCachedUnitTier(@Nullable UnitType type){
+        if(type == null) return 0;
+        return getOrComputeMeta(type).unitTier;
+    }
+
+    /** Returns cached static support trait (canHeal or repair/force/status field ability) for a UnitType. */
+    public static boolean hasCachedSupportTrait(@Nullable UnitType type){
+        if(type == null) return false;
+        return getOrComputeMeta(type).hasSupportTrait;
+    }
+
     /** Classifies a Mindustry {@link UnitType} into one of the 5 coarse-grid traversal domains. */
     public static TacticalDomain classifyDomain(@Nullable UnitType type){
         if(type == null) return TacticalDomain.GROUND;
@@ -65,15 +120,21 @@ public final class TacticalUnitProfile{
         return TacticalDomain.GROUND;
     }
 
-    /** Builds a tactical profile from a live {@link UnitType} and its wrapped native controller class. */
+    /** Builds (or retrieves cached) tactical profile from a {@link UnitType} and its wrapped native controller class. */
     public static TacticalUnitProfile from(UnitType type, @Nullable Class<?> originalControllerClass){
+        Class<?> keyClass = originalControllerClass != null ? originalControllerClass : NULL_CONTROLLER_KEY;
+        arc.struct.ObjectMap<Class<?>, TacticalUnitProfile> byCtrl = PROFILE_CACHE.get(type);
+        if(byCtrl != null){
+            TacticalUnitProfile cached = byCtrl.get(keyClass);
+            if(cached != null) return cached;
+        }
+
         TacticalDomain domain = classifyDomain(type);
         boolean suicide = (originalControllerClass == SuicideAI.class);
         boolean circleBomber = type.circleTarget || type.autoDropBombs;
 
         boolean hasOffensiveWeapon = false;
         boolean hasHealWeapon = false;
-        boolean hasSupportAbility = false;
 
         float dpsWeightedRangeSum = 0f;
         float dpsWeightTotal = 0f;
@@ -107,15 +168,8 @@ public final class TacticalUnitProfile{
             }
         }
 
-        if(type.abilities != null){
-            for(int i = 0; i < type.abilities.size; i++){
-                Ability a = type.abilities.get(i);
-                if(a instanceof RepairFieldAbility || a instanceof ForceFieldAbility || a instanceof StatusFieldAbility){
-                    hasSupportAbility = true;
-                    break;
-                }
-            }
-        }
+        UnitTypeMeta meta = getOrComputeMeta(type);
+        boolean hasSupportAbility = meta.hasSupportTrait;
 
         // Only true support escorts (DefenderAI like Oct, or units lacking offensive damage weapons)
         // are flagged as isSupportEscort. Armed green-tree units (Nova..Corvus) and Quad stay combatants!
@@ -134,10 +188,7 @@ public final class TacticalUnitProfile{
         }
         if(range <= 1f) range = 80f;
 
-        float dps = Math.max(0f, type.estimateDps());
-        int tier = SectorTroopAirliftManager.classifyUnitTier(type);
-
-        return new TacticalUnitProfile(
+        TacticalUnitProfile profile = new TacticalUnitProfile(
             domain,
             support,
             circleBomber,
@@ -147,10 +198,17 @@ public final class TacticalUnitProfile{
             type.targetAir,
             type.hasWeapons() && type.canAttack,
             range,
-            dps,
-            tier,
+            meta.estimatedDps,
+            meta.unitTier,
             type.speed,
             type.hitSize
         );
+
+        if(byCtrl == null){
+            byCtrl = new arc.struct.ObjectMap<>(4);
+            PROFILE_CACHE.put(type, byCtrl);
+        }
+        byCtrl.put(keyClass, profile);
+        return profile;
     }
 }

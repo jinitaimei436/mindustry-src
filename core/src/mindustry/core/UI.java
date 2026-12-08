@@ -48,6 +48,7 @@ public class UI implements ApplicationListener, Loadable{
     public LoadingFragment loadfrag;
     public HintsFragment hints;
     public PerformanceFragment perffrag;
+    public TacticalAIDebugFragment tacticalAiDebugFrag;
 
     public WidgetGroup menuGroup, hudGroup;
 
@@ -197,6 +198,7 @@ public class UI implements ApplicationListener, Loadable{
         loadfrag = new LoadingFragment();
         consolefrag = new ConsoleFragment();
         perffrag = new PerformanceFragment();
+        tacticalAiDebugFrag = new TacticalAIDebugFragment();
 
         picker = new ColorPicker();
         effects = new EffectsDialog();
@@ -245,6 +247,7 @@ public class UI implements ApplicationListener, Loadable{
         minimapfrag.build(hudGroup);
         listfrag.build(hudGroup);
         consolefrag.build(hudGroup);
+        tacticalAiDebugFrag.build(hudGroup);
         loadfrag.build(group);
         perffrag.build(group);
         new FadeInFragment().build(group);
