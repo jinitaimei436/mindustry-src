@@ -8,6 +8,7 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.ai.types.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.entities.Units.*;
 import mindustry.game.EventType.*;
@@ -183,13 +184,21 @@ public class BlockIndexer{
                 if(buildIndex < data.buildings.size && data.buildings.get(buildIndex) == build){
                     data.buildings.remove(buildIndex);
                     //update index of the building placed in the new position
-                    if(buildIndex < data.buildings.size) data.buildings.get(buildIndex).indexerBuildIndex = buildIndex;
+                    if(buildIndex < data.buildings.size){
+                        Building swapped = data.buildings.get(buildIndex);
+                        swapped.indexerBuildIndex = buildIndex;
+                        LogicOptimizer.onBuildingSwappedInIndex(swapped);
+                    }
                 }else{
                     int index = data.buildings.indexOf(build);
                     if(index != -1){
                         data.buildings.remove(index);
                         //update index of the building placed in the new position
-                        if(index < data.buildings.size) data.buildings.get(index).indexerBuildIndex = index;
+                        if(index < data.buildings.size){
+                            Building swapped = data.buildings.get(index);
+                            swapped.indexerBuildIndex = index;
+                            LogicOptimizer.onBuildingSwappedInIndex(swapped);
+                        }
                     }
                 }
             }
@@ -604,6 +613,7 @@ public class BlockIndexer{
 
             //record in list of buildings
             data.buildings.add(tile.build);
+            state.teams.markTeamUsed(team);
             targetTypes.add(tile.build);
 
             //save indices for fast lookup

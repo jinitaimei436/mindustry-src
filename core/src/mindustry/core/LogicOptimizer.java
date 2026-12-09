@@ -1,6 +1,7 @@
 package mindustry.core;
 
 import arc.*;
+import arc.struct.*;
 import arc.util.*;
 import mindustry.core.LogicOptimizationPolicy.*;
 import mindustry.game.EventType.*;
@@ -49,6 +50,11 @@ public final class LogicOptimizer{
     private static int unitRefreshTicks = 0;
     private static int buildingRefreshTicks = 0;
     private static boolean buildingRefreshDirty = false;
+    private static boolean buildingChunkActive = false;
+    private static int buildingChunkTeamIdx = 0;
+    private static int buildingChunkBuildIdx = 0;
+    private static int buildingChunkBudget = 256;
+    private static final Seq<TeamData> buildingChunkTeams = new Seq<>(false);
 
     private LogicOptimizer(){
     }
@@ -247,6 +253,10 @@ public final class LogicOptimizer{
             presenceGrid.resize(w, h);
             unitRefreshTicks = Integer.MAX_VALUE / 2;
             buildingRefreshTicks = Integer.MAX_VALUE / 2;
+            buildingChunkActive = false;
+            buildingChunkTeamIdx = 0;
+            buildingChunkBuildIdx = 0;
+            buildingChunkTeams.clear();
         }
 
         unitRefreshTicks++;
@@ -260,12 +270,32 @@ public final class LogicOptimizer{
 
         int buildInterval = LogicOptimizationPolicy.getBuildingGridRefreshIntervalTicks(mode);
         int minDirtyInterval = LogicOptimizationPolicy.getMinDirtyBuildingRefreshTicks(mode);
-        if(!presenceGrid.isBuildingDataReady()
-            || (buildInterval > 0 && buildingRefreshTicks >= buildInterval)
-            || (buildingRefreshDirty && minDirtyInterval > 0 && buildingRefreshTicks >= minDirtyInterval)){
+        int rebuildChunks = StateOptimizer.getBuildingGridRebuildChunks();
+
+        if(!presenceGrid.isBuildingDataReady()){
             refreshBuildings();
             buildingRefreshTicks = 0;
             buildingRefreshDirty = false;
+            buildingChunkActive = false;
+        }else if(buildingChunkActive){
+            if(rebuildChunks <= 1){
+                refreshBuildings();
+                buildingRefreshTicks = 0;
+                buildingRefreshDirty = false;
+                buildingChunkActive = false;
+            }else{
+                stepChunkedBuildingRebuild();
+            }
+        }else if((buildInterval > 0 && buildingRefreshTicks >= buildInterval)
+            || (buildingRefreshDirty && minDirtyInterval > 0 && buildingRefreshTicks >= minDirtyInterval)){
+            if(rebuildChunks > 1){
+                beginChunkedBuildingRebuild(rebuildChunks);
+                stepChunkedBuildingRebuild();
+            }else{
+                refreshBuildings();
+                buildingRefreshTicks = 0;
+                buildingRefreshDirty = false;
+            }
         }
     }
 
@@ -286,6 +316,17 @@ public final class LogicOptimizer{
         if(lastWorldW <= 0 || lastWorldH <= 0) return;
         presenceGrid.markBuilding(build.team.id, build.tileX(), build.tileY(), build.damaged());
         buildingRefreshDirty = true;
+    }
+
+    /**
+     * Called when BlockIndexer unordered swap-remove moves a tail building into an earlier index.
+     * Writes directly to the active staging buffer during chunked rebuilds so the swapped building
+     * is never skipped even if the removal index was already scanned on an earlier frame.
+     */
+    public static void onBuildingSwappedInIndex(@Nullable Building swapped){
+        if(!buildingChunkActive || swapped == null || swapped.dead() || swapped.team == null) return;
+        if(lastWorldW <= 0 || lastWorldH <= 0) return;
+        presenceGrid.markStagingBuilding(swapped.team.id, swapped.tileX(), swapped.tileY(), swapped.damaged());
     }
 
     // ---- Policy queries for hot building loops ----
@@ -371,12 +412,83 @@ public final class LogicOptimizer{
         presenceGrid.setBuildingDataReady(true);
     }
 
+    private static void beginChunkedBuildingRebuild(int chunks){
+        int totalBuildings = 0;
+        buildingChunkTeams.clear();
+        if(state != null && state.teams != null){
+            var active = state.teams.getActive();
+            for(int t = 0; t < active.size; t++){
+                TeamData data = active.items[t];
+                if(data != null && data.team != null && data.buildings != null){
+                    buildingChunkTeams.add(data);
+                    totalBuildings += data.buildings.size;
+                }
+            }
+        }
+        buildingChunkBudget = Math.max(64, (totalBuildings + chunks - 1) / chunks);
+        buildingChunkTeamIdx = 0;
+        buildingChunkBuildIdx = 0;
+        buildingChunkActive = true;
+        buildingRefreshDirty = false;
+        presenceGrid.beginBuildingRebuild();
+    }
+
+    private static void stepChunkedBuildingRebuild(){
+        if(state == null || state.teams == null){
+            presenceGrid.commitBuildingRebuild();
+            buildingChunkActive = false;
+            buildingChunkTeams.clear();
+            buildingRefreshTicks = 0;
+            buildingRefreshDirty = false;
+            return;
+        }
+
+        int remaining = buildingChunkBudget;
+
+        while(buildingChunkTeamIdx < buildingChunkTeams.size && remaining > 0){
+            TeamData data = buildingChunkTeams.items[buildingChunkTeamIdx];
+            if(data == null || data.team == null || data.buildings == null || buildingChunkBuildIdx >= data.buildings.size){
+                buildingChunkTeamIdx++;
+                buildingChunkBuildIdx = 0;
+                continue;
+            }
+
+            int teamId = data.team.id;
+            var builds = data.buildings;
+            int end = Math.min(builds.size, buildingChunkBuildIdx + remaining);
+            for(int i = buildingChunkBuildIdx; i < end; i++){
+                Building b = builds.items[i];
+                if(b != null && !b.dead()){
+                    presenceGrid.markStagingBuilding(teamId, b.tileX(), b.tileY(), b.damaged());
+                }
+            }
+            remaining -= (end - buildingChunkBuildIdx);
+            buildingChunkBuildIdx = end;
+
+            if(buildingChunkBuildIdx >= builds.size){
+                buildingChunkTeamIdx++;
+                buildingChunkBuildIdx = 0;
+            }
+        }
+
+        if(buildingChunkTeamIdx >= buildingChunkTeams.size){
+            presenceGrid.commitBuildingRebuild();
+            buildingChunkActive = false;
+            buildingChunkTeams.clear();
+            buildingRefreshTicks = 0;
+        }
+    }
+
     private static void resetGridState(){
         lastWorldW = -1;
         lastWorldH = -1;
         unitRefreshTicks = 0;
         buildingRefreshTicks = 0;
         buildingRefreshDirty = false;
+        buildingChunkActive = false;
+        buildingChunkTeamIdx = 0;
+        buildingChunkBuildIdx = 0;
+        buildingChunkTeams.clear();
         presenceGrid.clearAll();
     }
 
@@ -384,6 +496,10 @@ public final class LogicOptimizer{
         unitRefreshTicks = Integer.MAX_VALUE / 2;
         buildingRefreshTicks = Integer.MAX_VALUE / 2;
         buildingRefreshDirty = false;
+        buildingChunkActive = false;
+        buildingChunkTeamIdx = 0;
+        buildingChunkBuildIdx = 0;
+        buildingChunkTeams.clear();
         presenceGrid.setUnitDataReady(false);
         presenceGrid.setBuildingDataReady(false);
     }

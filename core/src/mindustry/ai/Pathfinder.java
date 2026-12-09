@@ -105,6 +105,8 @@ public class Pathfinder implements Runnable{
     IntSeq tmpArray = new IntSeq();
 
     boolean needsRefresh;
+    /** Main-thread count of flowfields requested since last WorldLoadEvent (tracks pending threadList registrations). */
+    private int requestedFieldCount;
     /** Last time flowfields were refreshed, for timestamp-based refresh interval. */
     private long lastRefreshTime;
     /** Minimum interval between flowfield refreshes in milliseconds. */
@@ -122,6 +124,7 @@ public class Pathfinder implements Runnable{
             wheight = world.height();
             threadList = new Seq<>();
             mainList = new Seq<>();
+            requestedFieldCount = 0;
             clearCache();
 
             for(int i = 0; i < tiles.length; i++){
@@ -188,10 +191,12 @@ public class Pathfinder implements Runnable{
             if(!needsRefresh) return;
 
             long now = Time.millis();
-            if(now - lastRefreshTime < refreshIntervalMs) return;
+            if(now - lastRefreshTime < StateOptimizer.getPathfinderRefreshIntervalMs()) return;
 
             lastRefreshTime = now;
             needsRefresh = false;
+
+            if(requestedFieldCount == 0 && mainList.isEmpty()) return;
 
             //can't iterate through array so use the map, which should not lead to problems
             for(Flowfield path : mainList){
@@ -363,6 +368,7 @@ public class Pathfinder implements Runnable{
             field.getPositions(field.targets);
 
             cache[team.id][costType][fieldType] = field;
+            requestedFieldCount++;
             queue.post(() -> registerPath(field));
         }
         return cache[team.id][costType][fieldType];

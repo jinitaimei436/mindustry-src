@@ -237,8 +237,51 @@ public class ControlPathfinder implements Runnable{
             controlPath.updateTile(e.tile);
         });
 
+        final Seq<Unit> expiredUnits = new Seq<>(false);
+        final Seq<FieldCache> expiredFields = new Seq<>(false);
+
         //invalidate paths
         Events.run(Trigger.update, () -> {
+            final ControlPathfinder cp = controlPath;
+            if(cp == null) return;
+
+            if(StateOptimizer.shouldUseZeroGcPathCleanup()){
+                if(cp.unitRequests.size > 0){
+                    expiredUnits.clear();
+                    for(var req : cp.unitRequests.values()){
+                        //skipped N update -> drop it
+                        if(req.lastUpdateId <= state.updateId - 10 || !req.unit.isAdded()){
+                            req.invalidated = true;
+                            final PathRequest toRemove = req;
+                            cp.queue.post(() -> cp.threadPathRequests.remove(toRemove));
+                            expiredUnits.add(req.unit);
+                        }
+                    }
+                    for(int i = 0; i < expiredUnits.size; i++){
+                        cp.unitRequests.remove(expiredUnits.items[i]);
+                    }
+                    expiredUnits.clear();
+                }
+
+                if(cp.fieldList.size > 0){
+                    expiredFields.clear();
+                    for(int i = 0; i < cp.fieldList.size; i++){
+                        var field = cp.fieldList.items[i];
+                        //skipped N update -> drop it
+                        if(field.lastUpdateId <= state.updateId - 30){
+                            final long mapKey = field.mapKey;
+                            cp.queue.post(() -> cp.fields.remove(mapKey));
+                            expiredFields.add(field);
+                        }
+                    }
+                    for(int i = 0; i < expiredFields.size; i++){
+                        cp.fieldList.remove(expiredFields.items[i]);
+                    }
+                    expiredFields.clear();
+                }
+                return;
+            }
+
             for(var req : controlPath.unitRequests.values()){
                 //skipped N update -> drop it
                 if(req.lastUpdateId <= state.updateId - 10 || !req.unit.isAdded()){

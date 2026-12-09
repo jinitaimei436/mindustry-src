@@ -29,6 +29,7 @@ public class BaseBuilderAI{
     private static final float placeIntervalMin = 12f, placeIntervalMax = 2f;
     private static final int pathStep = 50;
     private static final Seq<Tile> tmpTiles = new Seq<>();
+    private static final ObjectMap<BasePart, Schematic[]> rotatedPartCache = new ObjectMap<>();
 
     private static int correct = 0, incorrect = 0;
 
@@ -46,6 +47,10 @@ public class BaseBuilderAI{
 
     public BaseBuilderAI(TeamData data){
         this.data = data;
+        if(StateOptimizer.shouldOptimizeMacroAiInternals()){
+            timer.reset(timerStep, StateOptimizer.computeTeamPhaseOffset(data.team.id, placeIntervalMin));
+            timer.reset(timerSpawn, StateOptimizer.computeTeamPhaseOffset(data.team.id, 60f * 6f));
+        }
     }
 
     public void update(){
@@ -53,8 +58,12 @@ public class BaseBuilderAI{
         //fill cores.
         if(data.team.cores().size > 0){
             var core = data.team.cores().first();
+            boolean optMacro = StateOptimizer.shouldOptimizeMacroAiInternals();
             for(Item item : content.items()){
-                core.items.set(item, core.getMaximumAccepted(item));
+                int max = core.getMaximumAccepted(item);
+                if(!optMacro || core.items.get(item) != max){
+                    core.items.set(item, max);
+                }
             }
         }
 
@@ -198,7 +207,7 @@ public class BaseBuilderAI{
     private boolean tryPlace(BasePart part, int x, int y){
         int rotation = Mathf.range(2);
         axis.set((int)(part.schematic.width / 2f), (int)(part.schematic.height / 2f));
-        Schematic result = Schematics.rotate(part.schematic, rotation);
+        Schematic result = getRotatedSchematic(part, rotation);
         int rotdeg = rotation*90;
         rotator.set(part.centerX, part.centerY).rotateAround(axis, rotdeg);
         //bottom left schematic corner
@@ -262,5 +271,66 @@ public class BaseBuilderAI{
         }
 
         return true;
+    }
+
+    private static Schematic getRotatedSchematic(BasePart part, int rotation){
+        if(rotation == 0){
+            return part.schematic;
+        }
+        if(!StateOptimizer.shouldOptimizeMacroAiInternals()){
+            return Schematics.rotate(part.schematic, rotation);
+        }
+        int cacheIdx = rotation + 2;
+        if(cacheIdx < 0 || cacheIdx >= 5){
+            return Schematics.rotate(part.schematic, rotation);
+        }
+        Schematic[] cache = rotatedPartCache.get(part);
+        if(cache == null){
+            cache = new Schematic[5];
+            rotatedPartCache.put(part, cache);
+        }
+        Schematic cached = cache[cacheIdx];
+        if(cached == null){
+            // Schematics.rotate() reuses static tmpSchem/tmpSchem2 and recycles Stile objects via Pools.
+            // Deep-copy into an independent non-pooled Schematic before caching.
+            cached = copyIndependentSchematic(Schematics.rotate(part.schematic, rotation));
+            cache[cacheIdx] = cached;
+        }
+        return cached;
+    }
+
+    private static Schematic copyIndependentSchematic(Schematic src){
+        Seq<Stile> copiedTiles = new Seq<>(src.tiles.size);
+        for(int i = 0; i < src.tiles.size; i++){
+            Stile tile = src.tiles.items[i];
+            copiedTiles.add(new Stile(tile.block, tile.x, tile.y, copyStileConfig(tile.config), tile.rotation));
+        }
+        return new Schematic(copiedTiles, new StringMap(), src.width, src.height);
+    }
+
+    private static @Nullable Object copyStileConfig(@Nullable Object config){
+        if(config == null) return null;
+        if(config instanceof Point2 p){
+            return p.cpy();
+        }
+        if(config instanceof Point2[] arr){
+            Point2[] copy = new Point2[arr.length];
+            for(int i = 0; i < arr.length; i++){
+                copy[i] = arr[i] != null ? arr[i].cpy() : null;
+            }
+            return copy;
+        }
+        if(config instanceof IntSeq seq){
+            IntSeq copy = new IntSeq(seq.size);
+            copy.addAll(seq);
+            return copy;
+        }
+        if(config instanceof byte[] arr){
+            return arr.clone();
+        }
+        if(config instanceof int[] arr){
+            return arr.clone();
+        }
+        return config;
     }
 }

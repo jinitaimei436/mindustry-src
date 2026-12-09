@@ -153,4 +153,37 @@ public class LogicOptimizationPolicyTests{
         assertEquals(LogicOptimizationPolicy.MODE_STANDARD, arbiter.reset(LogicOptimizationPolicy.MODE_STANDARD));
         assertEquals(0, arbiter.getPeerCount());
     }
+
+    @Test
+    public void doubleBufferedBuildingRebuildWriteThroughPreservesLiveChanges(){
+        CoarsePresenceGrid grid = new CoarsePresenceGrid();
+        grid.resize(256, 256);
+        grid.setUnitDataReady(true);
+        grid.setBuildingDataReady(true);
+
+        // Initial building at (20, 20) -> world (160, 160) for enemy team 2.
+        grid.markBuilding(2, 20, 20, false);
+        assertTrue(grid.hasPotentialHostile(1, 0, 160f, 160f, 80f, false, false, true));
+
+        // Begin chunked rebuild (old building at (20, 20) was destroyed, not added to staging).
+        grid.beginBuildingRebuild();
+        assertTrue(grid.isStagingBuildingActive());
+        // Active buffer still answers queries cleanly during staging.
+        assertTrue(grid.hasPotentialHostile(1, 0, 160f, 160f, 80f, false, false, true));
+
+        // Chunk loop marks a surviving enemy building at (100, 100) -> world (800, 800).
+        grid.markStagingBuilding(2, 100, 100, false);
+
+        // Mid-rebuild live event: ally team 1 building at (50, 50) -> world (400, 400) gets damaged!
+        grid.markBuildingDamaged(1, 50, 50);
+        // Immediately visible BEFORE commit:
+        assertTrue(grid.hasDamagedTeamBuilding(1, 400f, 400f, 80f));
+
+        // Commit swap: destroyed (20, 20) clears, staged (100, 100) active, AND live damaged (50, 50) preserved!
+        grid.commitBuildingRebuild();
+        assertFalse(grid.isStagingBuildingActive());
+        assertFalse(grid.hasPotentialHostile(1, 0, 160f, 160f, 80f, false, false, true));
+        assertTrue(grid.hasPotentialHostile(1, 0, 800f, 800f, 80f, false, false, true));
+        assertTrue(grid.hasDamagedTeamBuilding(1, 400f, 400f, 80f));
+    }
 }

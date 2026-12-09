@@ -159,14 +159,19 @@ public final class LogicOptimizationPolicy{
         private long[] airUnitMask = new long[0];
         private long[] buildingMask = new long[0];
         private long[] damagedBuildingMask = new long[0];
+        private long[] nextBuildingMask = new long[0];
+        private long[] nextDamagedBuildingMask = new long[0];
 
         private boolean[] groundHighTeam = new boolean[0];
         private boolean[] airHighTeam = new boolean[0];
         private boolean[] buildingHighTeam = new boolean[0];
         private boolean[] damagedHighTeam = new boolean[0];
+        private boolean[] nextBuildingHighTeam = new boolean[0];
+        private boolean[] nextDamagedHighTeam = new boolean[0];
 
         private boolean unitDataReady = false;
         private boolean buildingDataReady = false;
+        private boolean stagingBuildingActive = false;
 
         public void resize(int worldTilesW, int worldTilesH){
             int newW = Math.max(1, (worldTilesW + COARSE_CELL_TILES - 1) >> COARSE_CELL_SHIFT);
@@ -182,16 +187,21 @@ public final class LogicOptimizationPolicy{
                 airUnitMask = new long[newCount];
                 buildingMask = new long[newCount];
                 damagedBuildingMask = new long[newCount];
+                nextBuildingMask = new long[newCount];
+                nextDamagedBuildingMask = new long[newCount];
 
                 groundHighTeam = new boolean[newCount];
                 airHighTeam = new boolean[newCount];
                 buildingHighTeam = new boolean[newCount];
                 damagedHighTeam = new boolean[newCount];
+                nextBuildingHighTeam = new boolean[newCount];
+                nextDamagedHighTeam = new boolean[newCount];
             }else{
                 clearAll();
             }
             unitDataReady = false;
             buildingDataReady = false;
+            stagingBuildingActive = false;
         }
 
         public void clearAll(){
@@ -217,6 +227,62 @@ public final class LogicOptimizationPolicy{
                 damagedHighTeam[i] = false;
             }
             buildingDataReady = false;
+            stagingBuildingActive = false;
+        }
+
+        /** Starts a double-buffered chunked building rebuild without interrupting active queries. */
+        public void beginBuildingRebuild(){
+            for(int i = 0; i < cellCount; i++){
+                nextBuildingMask[i] = 0L;
+                nextDamagedBuildingMask[i] = 0L;
+                nextBuildingHighTeam[i] = false;
+                nextDamagedHighTeam[i] = false;
+            }
+            stagingBuildingActive = true;
+        }
+
+        public void markStagingBuilding(int teamId, int tileX, int tileY, boolean damaged){
+            if(cellCount <= 0 || !stagingBuildingActive) return;
+            int idx = tileToCellIndex(tileX, tileY);
+            if(teamId >= 0 && teamId < 64){
+                long bit = 1L << teamId;
+                nextBuildingMask[idx] |= bit;
+                if(damaged){
+                    nextDamagedBuildingMask[idx] |= bit;
+                }
+            }else{
+                nextBuildingHighTeam[idx] = true;
+                if(damaged){
+                    nextDamagedHighTeam[idx] = true;
+                }
+            }
+        }
+
+        /** Atomically swaps the completed staging buffer into the active building presence buffer. */
+        public void commitBuildingRebuild(){
+            if(!stagingBuildingActive) return;
+            long[] tmpMask = buildingMask;
+            buildingMask = nextBuildingMask;
+            nextBuildingMask = tmpMask;
+
+            long[] tmpDamaged = damagedBuildingMask;
+            damagedBuildingMask = nextDamagedBuildingMask;
+            nextDamagedBuildingMask = tmpDamaged;
+
+            boolean[] tmpHigh = buildingHighTeam;
+            buildingHighTeam = nextBuildingHighTeam;
+            nextBuildingHighTeam = tmpHigh;
+
+            boolean[] tmpDamagedHigh = damagedHighTeam;
+            damagedHighTeam = nextDamagedHighTeam;
+            nextDamagedHighTeam = tmpDamagedHigh;
+
+            stagingBuildingActive = false;
+            buildingDataReady = true;
+        }
+
+        public boolean isStagingBuildingActive(){
+            return stagingBuildingActive;
         }
 
         public void setUnitDataReady(boolean ready){
@@ -263,10 +329,22 @@ public final class LogicOptimizationPolicy{
                 if(damaged){
                     damagedBuildingMask[idx] |= bit;
                 }
+                if(stagingBuildingActive){
+                    nextBuildingMask[idx] |= bit;
+                    if(damaged){
+                        nextDamagedBuildingMask[idx] |= bit;
+                    }
+                }
             }else{
                 buildingHighTeam[idx] = true;
                 if(damaged){
                     damagedHighTeam[idx] = true;
+                }
+                if(stagingBuildingActive){
+                    nextBuildingHighTeam[idx] = true;
+                    if(damaged){
+                        nextDamagedHighTeam[idx] = true;
+                    }
                 }
             }
         }
@@ -278,9 +356,17 @@ public final class LogicOptimizationPolicy{
                 long bit = 1L << teamId;
                 buildingMask[idx] |= bit;
                 damagedBuildingMask[idx] |= bit;
+                if(stagingBuildingActive){
+                    nextBuildingMask[idx] |= bit;
+                    nextDamagedBuildingMask[idx] |= bit;
+                }
             }else{
                 buildingHighTeam[idx] = true;
                 damagedHighTeam[idx] = true;
+                if(stagingBuildingActive){
+                    nextBuildingHighTeam[idx] = true;
+                    nextDamagedHighTeam[idx] = true;
+                }
             }
         }
 

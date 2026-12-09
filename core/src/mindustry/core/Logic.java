@@ -41,6 +41,7 @@ public class Logic implements ApplicationListener{
     public Logic(){
         FormationManager.get().init();
         LogicOptimizer.init();
+        StateOptimizer.init();
 
         Events.on(BlockDestroyEvent.class, event -> {
             //skip if rule is off
@@ -544,7 +545,7 @@ public class Logic implements ApplicationListener{
         boolean runStateCheck = !net.client() && !world.isInvalidMap() && !state.isEditor() && state.rules.canGameOver;
 
         if(state.isGame()){
-            if(!net.client()){
+            if(!net.client() && (state.isPaused() || !StateOptimizer.shouldOptimizeTeamStats())){
                 state.enemies = Groups.unit.count(u -> u.team() == state.rules.waveTeam && u.isEnemy());
             }
 
@@ -632,7 +633,9 @@ public class Logic implements ApplicationListener{
                 //apply weather attributes
                 state.envAttrs.clear();
                 state.envAttrs.add(state.rules.attributes);
-                Groups.weather.each(w -> state.envAttrs.add(w.weather.attrs, w.opacity));
+                if(!StateOptimizer.shouldSkipIdleEnvAttrs() || !Groups.weather.isEmpty()){
+                    Groups.weather.each(w -> state.envAttrs.add(w.weather.attrs, w.opacity));
+                }
 
                 if(!state.isEditor()){
                     LogicOptimizer.updateTick();

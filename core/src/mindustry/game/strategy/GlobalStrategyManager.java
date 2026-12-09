@@ -1,11 +1,14 @@
 package mindustry.game.strategy;
 
+import arc.struct.*;
 import arc.util.*;
+import mindustry.core.*;
 import mindustry.game.*;
 import mindustry.game.coop.*;
 import mindustry.game.strategy.core.*;
 import mindustry.gen.*;
 import mindustry.type.*;
+import mindustry.world.*;
 import mindustry.world.blocks.campaign.*;
 import mindustry.world.blocks.storage.CoreBlock.*;
 
@@ -33,6 +36,10 @@ public class GlobalStrategyManager{
     private final LinkedHashSet<Sector> dirtySectors = new LinkedHashSet<>();
     /** Ordered pluggable cross-sector subsystems (power grid, conveyors, future devices). */
     private final ArrayList<CrossSectorExtension> extensions = new ArrayList<>();
+    /** Reusable list of active player-base sectors collected in Pass 1 to avoid re-scanning 272 sectors in Pass 5. */
+    private final ArrayList<Sector> scratchBaseSectors = new ArrayList<>();
+    /** Cached LandingPad block definitions so foreground demand sync skips non-LandingPad buildings. */
+    private @Nullable ArrayList<Block> cachedLandingPadBlocks;
     private final LogisticsPolicy policy;
     private StrategicAIController aiController;
 
@@ -144,17 +151,32 @@ public class GlobalStrategyManager{
         RemoteSectorBridge remoteBridge = MultiSectorCoordinator.get().strategyBridge;
         long nowMs = Time.millis();
         boolean isHost = net != null && net.server();
+        boolean optInternals = StateOptimizer.shouldOptimizeGlobalSyncInternals();
+        if(optInternals){
+            scratchBaseSectors.clear();
+        }
 
         // 1. Sync sector profiles, reconcile external storage changes, and build active routes
         for(Sector sector : planet.sectors){
-            if(!sector.hasBase() && !sector.hasEnemyBase()){
-                // Clean up abandoned or destroyed sectors so they never persist as ghost producers
-                engine.removeSector(sector.id);
-                planetLastSynced.remove(sector.id);
-                if(sector.info.strategyProfile != null){
-                    sector.info.strategyProfile.hasBase = false;
+            boolean hasBase = sector.hasBase();
+            boolean hasEnemyBase = sector.hasEnemyBase();
+            if(!hasBase && !hasEnemyBase){
+                boolean needsCleanup = !optInternals
+                    || engine.sectors.containsKey(sector.id)
+                    || planetLastSynced.containsKey(sector.id)
+                    || (sector.info.strategyProfile != null && sector.info.strategyProfile.hasBase);
+                if(needsCleanup){
+                    // Clean up abandoned or destroyed sectors so they never persist as ghost producers
+                    engine.removeSector(sector.id);
+                    planetLastSynced.remove(sector.id);
+                    if(sector.info.strategyProfile != null){
+                        sector.info.strategyProfile.hasBase = false;
+                    }
                 }
                 continue;
+            }
+            if(optInternals && hasBase){
+                scratchBaseSectors.add(sector);
             }
 
             SectorStrategyProfile profile = ensureProfile(sector);
@@ -265,7 +287,8 @@ public class GlobalStrategyManager{
 
         // 5. Push solved inventory & rates back into Mindustry SectorInfo (and foreground core / detached guests)
         Sector foregroundSector = null;
-        for(Sector sector : planet.sectors){
+        Iterable<Sector> pushSectors = optInternals ? scratchBaseSectors : planet.sectors;
+        for(Sector sector : pushSectors){
             if(!sector.hasBase()) continue;
 
             SectorStrategyProfile profile = engine.sectors.get(sector.id);
@@ -337,6 +360,32 @@ public class GlobalStrategyManager{
     private void syncForegroundLandingPadDemands(SectorStrategyProfile profile){
         profile.importDemands.clear();
         if(state.rules.defaultTeam == null) return;
+
+        if(StateOptimizer.shouldOptimizeGlobalSyncInternals()){
+            ArrayList<Block> padBlocks = getLandingPadBlocks();
+            var buildingTypes = state.rules.defaultTeam.data().buildingTypes;
+            for(int p = 0; p < padBlocks.size(); p++){
+                Seq<Building> pads = buildingTypes.get(padBlocks.get(p));
+                if(pads == null || pads.isEmpty()) continue;
+                for(int i = 0; i < pads.size; i++){
+                    Building build = pads.items[i];
+                    if(build == null || !build.enabled) continue;
+                    if(build instanceof LandingPad.LandingPadBuild landingBuild && build.block instanceof LandingPad pad){
+                        if(landingBuild.config != null){
+                            float cycleTicks = Math.max(1f, pad.cooldownTime + pad.arrivalDuration);
+                            float demand = (60f / cycleTicks) * pad.itemCapacity;
+                            Float prevDemand = profile.importDemands.get(landingBuild.config.name);
+                            profile.importDemands.put(
+                                landingBuild.config.name,
+                                (prevDemand != null ? prevDemand : 0f) + demand
+                            );
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
         for(Building build : state.rules.defaultTeam.data().buildings){
             if(build == null || !build.enabled) continue;
             if(build instanceof LandingPad.LandingPadBuild landingBuild && build.block instanceof LandingPad pad){
@@ -351,6 +400,22 @@ public class GlobalStrategyManager{
                 }
             }
         }
+    }
+
+    private ArrayList<Block> getLandingPadBlocks(){
+        if(cachedLandingPadBlocks == null){
+            ArrayList<Block> list = new ArrayList<>();
+            if(content != null && content.blocks() != null && !content.blocks().isEmpty()){
+                for(Block block : content.blocks()){
+                    if(block instanceof LandingPad){
+                        list.add(block);
+                    }
+                }
+                cachedLandingPadBlocks = list;
+            }
+            return list;
+        }
+        return cachedLandingPadBlocks;
     }
 
     private void flushForegroundDeliveries(SectorStrategyProfile profile){

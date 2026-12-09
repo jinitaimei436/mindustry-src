@@ -372,14 +372,15 @@ public class SettingsMenuDialog extends BaseDialog{
         sound.sliderPref("sfxvol", 100, 0, 100, 1, i -> i + "%");
         sound.sliderPref("ambientvol", 100, 0, 100, 1, i -> i + "%");
 
-        SettingsTable.SliderSetting logicOptSetting = new SettingsTable.SliderSetting(
+        SettingsTable.MultiplayerOptSliderSetting logicOptSetting = new SettingsTable.MultiplayerOptSliderSetting(
             LogicOptimizer.SETTING_MODE,
             LogicOptimizationPolicy.MODE_OFF,
             LogicOptimizationPolicy.MODE_OFF,
             LogicOptimizationPolicy.MODE_AGGRESSIVE,
             1,
             mode -> LogicOptimizer.modeLabel(mode),
-            mode -> LogicOptimizer.setLocalMode(mode)
+            mode -> LogicOptimizer.setLocalMode(mode),
+            LogicOptimizer::getMode
         );
         logicOptSetting.title = bundle.get(
             "setting." + LogicOptimizer.SETTING_MODE + ".name",
@@ -391,6 +392,27 @@ public class SettingsMenuDialog extends BaseDialog{
         );
         settings.defaults(LogicOptimizer.SETTING_MODE, LogicOptimizationPolicy.MODE_OFF);
         game.pref(logicOptSetting);
+
+        SettingsTable.MultiplayerOptSliderSetting stateOptSetting = new SettingsTable.MultiplayerOptSliderSetting(
+            StateOptimizer.SETTING_MODE,
+            StateOptimizationPolicy.MODE_OFF,
+            StateOptimizationPolicy.MODE_OFF,
+            StateOptimizationPolicy.MODE_AGGRESSIVE,
+            1,
+            mode -> StateOptimizer.modeLabel(mode),
+            mode -> StateOptimizer.setLocalMode(mode),
+            StateOptimizer::getMode
+        );
+        stateOptSetting.title = bundle.get(
+            "setting." + StateOptimizer.SETTING_MODE + ".name",
+            "状态优化模式"
+        );
+        stateOptSetting.description = bundle.get(
+            "setting." + StateOptimizer.SETTING_MODE + ".description",
+            "关闭（原版）：保持原版全局状态与系统更新逻辑（默认）。\n普通（无感）：启用活跃阵营跟踪、敌军单次合并统计、迷雾减锁、零 GC 路径清理、1 秒全球物资同步内部无损加速、宏观 AI 错峰与蓝图缓存，以及建筑粗网格 4 帧分片刷新，保持 1 秒全球同步与宏观 AI 原版频率。\n激进（低端机）：在普通档基础上轻微放宽战争迷雾刷新节奏（约慢 0.12~0.15 秒）、拉长团战流场目标重算防抖（220ms）并加深粗网格 8 帧分片，全球物资 1 秒实时同步与宏观 AI 频率仍保持原版不变。\n联机模式下模拟参数按全端最高档自动同步，迷雾本地视觉减负同时兼顾低端机本地档位。"
+        );
+        settings.defaults(StateOptimizer.SETTING_MODE, StateOptimizationPolicy.MODE_OFF);
+        game.pref(stateOptSetting);
 
         game.sliderPref("saveinterval", 60, 10, 5 * 120, 10, i -> Core.bundle.format("setting.seconds", i));
 
@@ -922,6 +944,56 @@ public class SettingsMenuDialog extends BaseDialog{
                 slider.change();
 
                 addDesc(table.stack(slider, content).width(Math.min(Core.graphics.getWidth() / 1.2f / Scl.scl(1f), 500f)).left().padTop(4f).get());
+                table.row();
+            }
+        }
+
+        /**
+         * Slider setting for multiplayer-arbitrated optimization modes: displays a live
+         * room-wide effective mode annotation directly beneath the slider while in multiplayer.
+         */
+        public static class MultiplayerOptSliderSetting extends SliderSetting{
+            final Intp roomModeSupplier;
+
+            public MultiplayerOptSliderSetting(String name, int def, int min, int max, int step, StringProcessor s, Intc changed, Intp roomModeSupplier){
+                super(name, def, min, max, step, s, changed);
+                this.roomModeSupplier = roomModeSupplier;
+            }
+
+            @Override
+            public void add(SettingsTable table){
+                super.add(table);
+
+                final int[] lastRoomMode = {Integer.MIN_VALUE};
+                final Label roomLabel = new Label("", Styles.outlineLabel);
+                roomLabel.setFontScale(0.88f);
+                roomLabel.setWrap(true);
+
+                boolean initialMp = net != null && net.active();
+                final Collapser statusCol = new Collapser(base -> {
+                    base.left();
+                    base.margin(0f, 12f, 4f, 12f);
+                    base.add(roomLabel).left().growX();
+                }, !initialMp);
+
+                statusCol.update(() -> {
+                    boolean inMp = net != null && net.active();
+                    boolean shouldCollapse = !inMp;
+                    if(statusCol.isCollapsed() != shouldCollapse){
+                        statusCol.setCollapsed(shouldCollapse, false);
+                    }
+                    if(inMp){
+                        int roomMode = roomModeSupplier.get();
+                        if(roomMode != lastRoomMode[0]){
+                            lastRoomMode[0] = roomMode;
+                            roomLabel.setText("[lightgray]当前房间全局档位：[accent]" + sp.get(roomMode));
+                        }
+                    }else{
+                        lastRoomMode[0] = Integer.MIN_VALUE;
+                    }
+                });
+
+                table.add(statusCol).width(Math.min(Core.graphics.getWidth() / 1.2f / Scl.scl(1f), 500f)).left();
                 table.row();
             }
         }

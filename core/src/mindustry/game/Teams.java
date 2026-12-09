@@ -24,6 +24,8 @@ import static mindustry.Vars.*;
 public class Teams{
     /** Maps team IDs to team data. */
     private TeamData[] map = new TeamData[256];
+    /** Compact set of team IDs that have ever held buildings, cores, units, players, or active status. */
+    private final StateOptimizationPolicy.CompactIdSet usedTeams = new StateOptimizationPolicy.CompactIdSet(256);
     /** Active teams. */
     public Seq<TeamData> active = new Seq<>();
     /** Teams with block or unit presence. */
@@ -33,6 +35,13 @@ public class Teams{
 
     public Teams(){
         active.add(get(Team.crux));
+        markTeamUsed(Team.crux);
+    }
+
+    public void markTeamUsed(@Nullable Team team){
+        if(team != null){
+            usedTeams.add(team.id);
+        }
     }
 
     @Nullable
@@ -99,6 +108,7 @@ public class Teams{
         if(data != null){
             return data;
         }else{
+            markTeamUsed(team);
             return map[team.id] = new TeamData(team);
         }
     }
@@ -134,6 +144,7 @@ public class Teams{
 
     public void updateActive(Team team){
         TeamData data = get(team);
+        markTeamUsed(team);
         //register in active list if needed
         if(data.active() && !active.contains(data)){
             active.add(data);
@@ -143,6 +154,7 @@ public class Teams{
 
     public void registerCore(CoreBuild core){
         TeamData data = get(core.team);
+        markTeamUsed(core.team);
         //add core if not present
         if(!data.cores.contains(core)){
             data.cores.add(core);
@@ -182,38 +194,85 @@ public class Teams{
         present.clear();
         bosses.clear();
 
-        for(Team team : Team.all){
-            TeamData data = team.data();
-
-            data.presentFlag = data.buildings.size > 0;
-            data.unitCount = 0;
-            data.units.clear();
-            data.players.clear();
-            if(data.cores.size > 0){
-                data.lastCore = data.cores.first();
-            }
-            if(data.unitTree != null){
-                data.unitTree.clear();
+        if(StateOptimizer.shouldOptimizeTeamStats()){
+            markTeamUsed(state.rules.defaultTeam);
+            markTeamUsed(state.rules.waveTeam);
+            for(int i = 0; i < active.size; i++){
+                TeamData activeData = active.items[i];
+                if(activeData != null) markTeamUsed(activeData.team);
             }
 
-            if(data.typeCounts != null){
-                Arrays.fill(data.typeCounts, 0);
+            int usedCount = usedTeams.size();
+            for(int idx = 0; idx < usedCount; idx++){
+                TeamData data = get(Team.all[usedTeams.get(idx)]);
+                resetTeamFrameStats(data);
             }
 
-            //clear old unit records
-            if(data.unitsByType != null){
-                for(int i = 0; i < data.unitsByType.length; i++){
-                    if(data.unitsByType[i] != null){
-                        data.unitsByType[i].clear();
+            int enemyCount = 0;
+            boolean countEnemies = !net.client();
+            Team waveTeam = state.rules.waveTeam;
+
+            for(Unit unit : Groups.unit){
+                if(unit.type == null) continue;
+                TeamData data = unit.team.data();
+                markTeamUsed(unit.team);
+                data.tree().insert(unit);
+                data.units.add(unit);
+                data.presentFlag = true;
+
+                if(unit.team == waveTeam){
+                    if(unit.isBoss()){
+                        bosses.add(unit);
+                    }
+                    if(countEnemies && unit.isEnemy()){
+                        enemyCount++;
                     }
                 }
+
+                if(data.unitsByType == null || data.unitsByType.length <= unit.type.id){
+                    data.unitsByType = new Seq[content.units().size];
+                }
+
+                if(data.unitsByType[unit.type.id] == null){
+                    data.unitsByType[unit.type.id] = new Seq<>();
+                }
+
+                data.unitsByType[unit.type.id].add(unit);
+
+                count(unit);
             }
+
+            if(countEnemies){
+                state.enemies = enemyCount;
+            }
+
+            for(var player : Groups.player){
+                Team pTeam = player.team();
+                markTeamUsed(pTeam);
+                pTeam.data().players.add(player);
+            }
+
+            //update presence of tracked teams only (skipping 250+ unused teams).
+            int finalUsedCount = usedTeams.size();
+            for(int idx = 0; idx < finalUsedCount; idx++){
+                TeamData data = map[usedTeams.get(idx)];
+                if(data != null && (data.presentFlag || data.active())){
+                    present.add(data);
+                }
+            }
+            return;
+        }
+
+        for(Team team : Team.all){
+            TeamData data = team.data();
+            resetTeamFrameStats(data);
         }
 
         //TODO this is slow and dumb
         for(Unit unit : Groups.unit){
             if(unit.type == null) continue;
             TeamData data = unit.team.data();
+            markTeamUsed(unit.team);
             data.tree().insert(unit);
             data.units.add(unit);
             data.presentFlag = true;
@@ -236,7 +295,9 @@ public class Teams{
         }
 
         for(var player : Groups.player){
-            player.team().data().players.add(player);
+            Team pTeam = player.team();
+            markTeamUsed(pTeam);
+            pTeam.data().players.add(player);
         }
 
         //update presence of each team.
@@ -245,6 +306,32 @@ public class Teams{
 
             if(data.presentFlag || data.active()){
                 present.add(data);
+            }
+        }
+    }
+
+    private static void resetTeamFrameStats(TeamData data){
+        data.presentFlag = data.buildings.size > 0;
+        data.unitCount = 0;
+        data.units.clear();
+        data.players.clear();
+        if(data.cores.size > 0){
+            data.lastCore = data.cores.first();
+        }
+        if(data.unitTree != null){
+            data.unitTree.clear();
+        }
+
+        if(data.typeCounts != null){
+            Arrays.fill(data.typeCounts, 0);
+        }
+
+        //clear old unit records
+        if(data.unitsByType != null){
+            for(int i = 0; i < data.unitsByType.length; i++){
+                if(data.unitsByType[i] != null){
+                    data.unitsByType[i].clear();
+                }
             }
         }
     }
