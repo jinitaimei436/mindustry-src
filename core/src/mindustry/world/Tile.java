@@ -12,6 +12,7 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.gen.*;
@@ -931,6 +932,9 @@ public class Tile implements Position, QuadTreeObject, Displayable{
             if(build != null && build.health != health){
                 build.health = health;
                 indexer.notifyHealthChanged(build);
+                if(build.health > 0f && build.damaged()){
+                    LogicOptimizer.markBuildingDamaged(build);
+                }
             }
         }
     }

@@ -40,6 +40,7 @@ public class Logic implements ApplicationListener{
 
     public Logic(){
         FormationManager.get().init();
+        LogicOptimizer.init();
 
         Events.on(BlockDestroyEvent.class, event -> {
             //skip if rule is off
@@ -632,6 +633,10 @@ public class Logic implements ApplicationListener{
                 state.envAttrs.clear();
                 state.envAttrs.add(state.rules.attributes);
                 Groups.weather.each(w -> state.envAttrs.add(w.weather.attrs, w.opacity));
+
+                if(!state.isEditor()){
+                    LogicOptimizer.updateTick();
+                }
 
                 updateEntities();
 

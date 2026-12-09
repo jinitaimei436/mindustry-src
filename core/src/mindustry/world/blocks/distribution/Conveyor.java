@@ -9,6 +9,7 @@ import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.ctype.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
@@ -139,6 +140,7 @@ public class Conveyor extends Block implements Autotiler{
         public int blendsclx = 1, blendscly = 1;
 
         public float clogHeat = 0f;
+        private transient int jammedBackoff = 0;
 
         @Override
         public void draw(){
@@ -214,6 +216,7 @@ public class Conveyor extends Block implements Autotiler{
         @Override
         public void onProximityUpdate(){
             super.onProximityUpdate();
+            jammedBackoff = 0;
 
             int[] bits = buildBlending(tile, rotation, null, true);
             blendbits = bits[0];
@@ -231,6 +234,7 @@ public class Conveyor extends Block implements Autotiler{
 
             if(!pushUnits || clogHeat > 0.5f || !enabled) return;
 
+            jammedBackoff = 0;
             noSleep();
 
             float mspeed = speed * tilesize * 55f;
@@ -255,6 +259,14 @@ public class Conveyor extends Block implements Autotiler{
 
         @Override
         public void updateTile(){
+            if(jammedBackoff > 0){
+                if(LogicOptimizer.isEnabled() && len > 0 && Mathf.equal(timeScale, 1f)){
+                    jammedBackoff--;
+                    return;
+                }
+                jammedBackoff = 0;
+            }
+
             minitem = 1f;
             mid = 0;
 
@@ -267,16 +279,23 @@ public class Conveyor extends Block implements Autotiler{
 
             float nextMax = aligned ? 1f - Math.max(itemSpace - nextc.minitem, 0) : 1f;
             float moved = speed * edelta();
+            boolean movedAny = false;
+            boolean passedAny = false;
 
             for(int i = len - 1; i >= 0; i--){
                 float nextpos = (i == len - 1 ? 100f : ys[i + 1]) - itemSpace;
                 float maxmove = Mathf.clamp(nextpos - ys[i], 0, moved);
 
+                float prevY = ys[i];
                 ys[i] += maxmove;
 
                 if(ys[i] > nextMax) ys[i] = nextMax;
+                if(ys[i] > prevY + 0.0001f) movedAny = true;
                 if(ys[i] > 0.5 && i > 0) mid = i - 1;
+
+                float prevX = xs[i];
                 xs[i] = Mathf.approach(xs[i], 0, moved*2);
+                if(Math.abs(xs[i] - prevX) > 0.0001f) movedAny = true;
 
                 if(ys[i] >= 1f && pass(ids[i])){
                     //align X position if passing forwards
@@ -286,9 +305,15 @@ public class Conveyor extends Block implements Autotiler{
                     //remove last item
                     items.remove(ids[i], len - i);
                     len = Math.min(i, len);
+                    movedAny = true;
+                    passedAny = true;
                 }else if(ys[i] < minitem){
                     minitem = ys[i];
                 }
+            }
+
+            if(passedAny){
+                wakeUpstreamConveyor();
             }
 
             if(minitem < itemSpace + (blendbits == 1 ? 0.3f : 0f)){
@@ -297,7 +322,23 @@ public class Conveyor extends Block implements Autotiler{
                 clogHeat = 0f;
             }
 
+            if(!movedAny && len > 0 && clogHeat >= 0.999f && Mathf.equal(timeScale, 1f) && ys[len - 1] >= 1f - 0.0001f){
+                int backoff = LogicOptimizer.getJammedConveyorBackoffFrames();
+                if(backoff > 0){
+                    jammedBackoff = backoff;
+                }
+            }
+
             noSleep();
+        }
+
+        private void wakeUpstreamConveyor(){
+            for(int i = 0; i < 4; i++){
+                Building prev = nearby(i);
+                if(prev instanceof ConveyorBuild cb && prev.team == team && cb.next == this){
+                    cb.jammedBackoff = 0;
+                }
+            }
         }
 
         public boolean pass(Item item){
@@ -310,6 +351,7 @@ public class Conveyor extends Block implements Autotiler{
 
         @Override
         public int removeStack(Item item, int amount){
+            jammedBackoff = 0;
             noSleep();
             int removed = 0;
 
@@ -324,6 +366,9 @@ public class Conveyor extends Block implements Autotiler{
             }
 
             items.remove(item, removed);
+            if(removed > 0){
+                wakeUpstreamConveyor();
+            }
             return removed;
         }
 
@@ -349,6 +394,7 @@ public class Conveyor extends Block implements Autotiler{
                 items.add(item, 1);
             }
 
+            jammedBackoff = 0;
             noSleep();
         }
 
@@ -370,6 +416,7 @@ public class Conveyor extends Block implements Autotiler{
             int ang = ((facing.relativeTo(tile.x, tile.y) - r));
             float x = (ang == -1 || ang == 3) ? 1 : (ang == 1 || ang == -3) ? -1 : 0;
 
+            jammedBackoff = 0;
             noSleep();
             items.add(item, 1);
 
@@ -431,6 +478,7 @@ public class Conveyor extends Block implements Autotiler{
                 }
             }
 
+            jammedBackoff = 0;
             //this updates some state
             updateTile();
         }

@@ -8,8 +8,10 @@ import arc.math.*;
 import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
+import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
@@ -156,6 +158,7 @@ public class Conduit extends LiquidBlock implements Autotiler{
         public float smoothLiquid;
         public int blendbits, xscl = 1, yscl = 1, blending;
         public boolean capped, backCapped = false;
+        private transient int stagnantBackoff = 0;
 
         @Override
         public void drawCached(){
@@ -224,6 +227,7 @@ public class Conduit extends LiquidBlock implements Autotiler{
         @Override
         public void onProximityUpdate(){
             super.onProximityUpdate();
+            stagnantBackoff = 0;
             recache();
 
             int[] bits = buildBlending(tile, rotation, null, true);
@@ -239,21 +243,61 @@ public class Conduit extends LiquidBlock implements Autotiler{
 
         @Override
         public boolean acceptLiquid(Building source, Liquid liquid){
+            stagnantBackoff = 0;
             noSleep();
             return (liquids.current() == liquid || liquids.currentAmount() < 0.2f)
                 && (tile == null || source == this || (source.relativeTo(tile.x, tile.y) + 2) % 4 != rotation);
         }
 
         @Override
-        public void updateTile(){
-            smoothLiquid = Mathf.lerpDelta(smoothLiquid, liquids.currentAmount() / liquidCapacity, 0.05f);
+        public void handleLiquid(Building source, Liquid liquid, float amount){
+            stagnantBackoff = 0;
+            super.handleLiquid(source, liquid, amount);
+        }
 
-            if(liquids.currentAmount() > 0.0001f && timer(timerFlow, 1)){
+        @Override
+        public void updateTile(){
+            if(stagnantBackoff > 0){
+                if(LogicOptimizer.isEnabled()){
+                    stagnantBackoff--;
+                    return;
+                }
+                stagnantBackoff = 0;
+            }
+
+            float beforeAmt = liquids.currentAmount();
+            smoothLiquid = Mathf.lerpDelta(smoothLiquid, beforeAmt / liquidCapacity, 0.05f);
+
+            if(beforeAmt > 0.0001f && timer(timerFlow, 1)){
                 moveLiquidForward(leaks, liquids.current());
+                float afterAmt = liquids.currentAmount();
+                if(beforeAmt - afterAmt > 0.0001f){
+                    wakeUpstreamConduit();
+                }else if(beforeAmt >= liquidCapacity - 0.01f && Math.abs(smoothLiquid - 1f) < 0.01f){
+                    int backoff = LogicOptimizer.getStagnantConduitBackoffFrames();
+                    if(backoff > 0){
+                        stagnantBackoff = backoff;
+                    }
+                }
                 noSleep();
             }else{
                 sleep();
             }
+        }
+
+        private void wakeUpstreamConduit(){
+            for(int i = 0; i < 4; i++){
+                Building prev = nearby(i);
+                if(prev instanceof ConduitBuild cb && prev.team == team && cb.front() == this){
+                    cb.stagnantBackoff = 0;
+                }
+            }
+        }
+
+        @Override
+        public void read(Reads read, byte revision){
+            super.read(read, revision);
+            stagnantBackoff = 0;
         }
 
         @Nullable

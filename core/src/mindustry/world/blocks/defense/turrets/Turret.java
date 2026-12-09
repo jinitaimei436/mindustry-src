@@ -568,7 +568,7 @@ public class Turret extends ReloadTurret{
             if(hasAmmo()){
                 if(Float.isNaN(reloadCounter)) reloadCounter = 0;
 
-                if(timer(timerTarget, target != null ? newTargetInterval : targetInterval)){
+                if(timer(timerTarget, targetSearchInterval())){
                     findTarget();
                 }
 
@@ -634,6 +634,10 @@ public class Turret extends ReloadTurret{
             return !Units.invalidateTarget(target, canHeal() ? Team.derelict : team, x, y) || controlled() || logicControlled();
         }
 
+        protected float targetSearchInterval(){
+            return target != null ? newTargetInterval : targetInterval * LogicOptimizer.getIdleTurretTargetIntervalMultiplier();
+        }
+
         protected boolean canHeal(){
             return targetHealing && hasAmmo() && peekAmmo().collidesTeam && peekAmmo().heals();
         }
@@ -642,9 +646,15 @@ public class Turret extends ReloadTurret{
             var ammo = peekAmmo();
             Sortf sort = ammo.unitSort != UnitSorts.closest ? ammo.unitSort : unitSort;
             if(targetAir && !targetGround){
+                if(!LogicOptimizer.hasPotentialHostile(team, x, y, range, false, true, false)){
+                    return null;
+                }
                 return Units.bestEnemy(team, x, y, range, e -> !e.dead() && !e.isGrounded() && unitFilter.get(e), sort);
             }else{
                 boolean buildings = targetGround && targetBlocks && (ammo == null || ammo.targetBlocks), missiles = ammo == null || ammo.targetMissiles;
+                if(!LogicOptimizer.hasPotentialHostile(team, x, y, range, targetGround, targetAir, buildings)){
+                    return null;
+                }
                 return Units.bestTarget(team, x, y, range,
                     e -> !e.dead() && unitFilter.get(e) && (e.isGrounded() || targetAir) && (!e.isGrounded() || targetGround) && (missiles || !(e instanceof TimedKillc)),
                     b -> buildings && buildingFilter.get(b), sort);
@@ -660,7 +670,7 @@ public class Turret extends ReloadTurret{
                 target = findEnemy(trackRange);
             }
 
-            if(target == null && canHeal()){
+            if(target == null && canHeal() && LogicOptimizer.hasDamagedAllyBuilding(team, x, y, range)){
                 target = Units.findAllyTile(team, x, y, range, b -> b.damaged() && b != this);
             }
         }

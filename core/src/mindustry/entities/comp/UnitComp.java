@@ -615,6 +615,9 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
         }
 
         Vars.unitPhysics.add(self());
+        if(!dead){
+            LogicOptimizer.markUnit(self());
+        }
 
     }
 

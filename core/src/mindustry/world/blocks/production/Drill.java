@@ -9,6 +9,7 @@ import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.game.*;
@@ -242,6 +243,7 @@ public class Drill extends Block{
 
         public int dominantItems;
         public Item dominantItem;
+        private transient int dumpBackoff = 0;
 
         @Override
         public boolean shouldConsume(){
@@ -271,10 +273,17 @@ public class Drill extends Block{
         @Override
         public void onProximityUpdate(){
             super.onProximityUpdate();
+            dumpBackoff = 0;
 
             countOre(tile);
             dominantItem = returnItem;
             dominantItems = returnCount;
+        }
+
+        @Override
+        public int removeStack(Item item, int amount){
+            dumpBackoff = 0;
+            return super.removeStack(item, amount);
         }
 
         @Override
@@ -285,15 +294,32 @@ public class Drill extends Block{
 
         @Override
         public void updateTile(){
-            if(timer(timerDump, dumpTime / timeScale)){
-                dump(dominantItem != null && items.has(dominantItem) ? dominantItem : null);
+            boolean fullBlocked = items.total() >= itemCapacity;
+            if(dumpBackoff > 0){
+                if(!fullBlocked || !LogicOptimizer.isEnabled()){
+                    dumpBackoff = 0;
+                }else{
+                    dumpBackoff--;
+                }
+            }
+
+            if(dumpBackoff <= 0 && timer(timerDump, dumpTime / timeScale)){
+                boolean dumped = dump(dominantItem != null && items.has(dominantItem) ? dominantItem : null);
+                if(!dumped && fullBlocked){
+                    int backoff = LogicOptimizer.getBlockedDumpBackoffFrames();
+                    if(backoff > 0){
+                        dumpBackoff = backoff;
+                    }
+                }
             }
 
             if(dominantItem == null){
                 return;
             }
 
-            timeDrilled += warmup * delta();
+            if(warmup > 0.0001f || !LogicOptimizer.shouldSkipCooledIdleCrafterWork()){
+                timeDrilled += warmup * delta();
+            }
 
             float delay = getDrillTime(dominantItem);
 
@@ -308,7 +334,11 @@ public class Drill extends Block{
                     updateEffect.at(x + Mathf.range(size * 2f), y + Mathf.range(size * 2f));
             }else{
                 lastDrillSpeed = 0f;
-                warmup = Mathf.approachDelta(warmup, 0f, warmupSpeed);
+                if(warmup > 0.0001f || !LogicOptimizer.shouldSkipCooledIdleCrafterWork()){
+                    warmup = Mathf.approachDelta(warmup, 0f, warmupSpeed);
+                }else{
+                    warmup = 0f;
+                }
                 return;
             }
 

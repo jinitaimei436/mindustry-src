@@ -8,6 +8,7 @@ import arc.struct.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
@@ -189,6 +190,19 @@ public class GenericCrafter extends Block{
         public float totalProgress;
         public float warmup;
         public @Nullable float[] outputAccumulator = outputItems != null && outputItems.length > 0 ? new float[outputItems.length] : null;
+        private transient int dumpBackoff = 0;
+
+        @Override
+        public void onProximityUpdate(){
+            super.onProximityUpdate();
+            dumpBackoff = 0;
+        }
+
+        @Override
+        public int removeStack(Item item, int amount){
+            dumpBackoff = 0;
+            return super.removeStack(item, amount);
+        }
 
         @Override
         public void draw(){
@@ -252,11 +266,17 @@ public class GenericCrafter extends Block{
                     updateEffect.at(x + Mathf.range(size * updateEffectSpread), y + Mathf.range(size * updateEffectSpread));
                 }
             }else{
-                warmup = Mathf.approachDelta(warmup, 0f, warmupSpeed);
+                if(warmup > 0.0001f || !LogicOptimizer.shouldSkipCooledIdleCrafterWork()){
+                    warmup = Mathf.approachDelta(warmup, 0f, warmupSpeed);
+                }else{
+                    warmup = 0f;
+                }
             }
 
             //TODO may look bad, revert to edelta() if so
-            totalProgress += warmup * Time.delta;
+            if(warmup > 0.0001f || !LogicOptimizer.shouldSkipCooledIdleCrafterWork()){
+                totalProgress += warmup * Time.delta;
+            }
 
             if(progress >= 1f){
                 craft();
@@ -306,6 +326,7 @@ public class GenericCrafter extends Block{
         }
 
         public void craft(){
+            dumpBackoff = 0;
             consume();
 
             if(outputItems != null){
@@ -333,11 +354,28 @@ public class GenericCrafter extends Block{
         }
 
         public void dumpOutputs(){
-            if(outputItems != null && timer(timerDump, dumpTime / timeScale)){
-                for(ItemStack output : outputItems){
-                    int amount = Math.max(1, Mathf.round(scaleOutput(output.amount)));
-                    for(int i = 0; i < amount; i++){
-                        if(!dump(output.item)) break;
+            if(outputItems != null){
+                if(dumpBackoff > 0){
+                    if(efficiency > 0f || !LogicOptimizer.isEnabled()){
+                        dumpBackoff = 0;
+                    }else{
+                        dumpBackoff--;
+                    }
+                }
+                if(dumpBackoff <= 0 && timer(timerDump, dumpTime / timeScale)){
+                    boolean dumpedAny = false;
+                    for(ItemStack output : outputItems){
+                        int amount = Math.max(1, Mathf.round(scaleOutput(output.amount)));
+                        for(int i = 0; i < amount; i++){
+                            if(!dump(output.item)) break;
+                            dumpedAny = true;
+                        }
+                    }
+                    if(!dumpedAny && efficiency <= 0f){
+                        int backoff = LogicOptimizer.getBlockedDumpBackoffFrames();
+                        if(backoff > 0){
+                            dumpBackoff = backoff;
+                        }
                     }
                 }
             }

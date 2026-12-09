@@ -327,6 +327,7 @@ public class NetServer implements ApplicationListener{
 
         registerCommands();
         MultiSectorCoordinator.get().init();
+        LogicOptimizer.registerServerNet();
     }
 
     public void sendWorldAndAssets(Player player){

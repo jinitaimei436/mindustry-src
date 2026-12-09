@@ -372,6 +372,26 @@ public class SettingsMenuDialog extends BaseDialog{
         sound.sliderPref("sfxvol", 100, 0, 100, 1, i -> i + "%");
         sound.sliderPref("ambientvol", 100, 0, 100, 1, i -> i + "%");
 
+        SettingsTable.SliderSetting logicOptSetting = new SettingsTable.SliderSetting(
+            LogicOptimizer.SETTING_MODE,
+            LogicOptimizationPolicy.MODE_OFF,
+            LogicOptimizationPolicy.MODE_OFF,
+            LogicOptimizationPolicy.MODE_AGGRESSIVE,
+            1,
+            mode -> LogicOptimizer.modeLabel(mode),
+            mode -> LogicOptimizer.setLocalMode(mode)
+        );
+        logicOptSetting.title = bundle.get(
+            "setting." + LogicOptimizer.SETTING_MODE + ".name",
+            "逻辑优化模式"
+        );
+        logicOptSetting.description = bundle.get(
+            "setting." + LogicOptimizer.SETTING_MODE + ".description",
+            "关闭（原版）：保持原版建筑更新逻辑（默认）。\n普通（无感）：为彻底堵死的传送带/满压管道与满载出料工厂加入短退避并实时事件唤醒，且为炮塔索敌与修复器加入粗网格无目标短路，游玩体验几乎无感。\n激进（低端机）：进一步加深堵死物流与停机工厂退避，并将普通空闲炮塔索敌周期拉长至 2 倍（灭火液体炮塔与超速投影仪保持原速），显著降低大基地绿条 CPU 耗时。\n联机模式下将自动同步并按房主与所有客户端中的最高优化档位生效，确保全端严格同步。"
+        );
+        settings.defaults(LogicOptimizer.SETTING_MODE, LogicOptimizationPolicy.MODE_OFF);
+        game.pref(logicOptSetting);
+
         game.sliderPref("saveinterval", 60, 10, 5 * 120, 10, i -> Core.bundle.format("setting.seconds", i));
 
         if(mobile){

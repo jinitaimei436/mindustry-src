@@ -9,6 +9,7 @@ import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.logic.*;
@@ -107,17 +108,19 @@ public class MendProjector extends Block{
                 float realRange = range + phaseHeat * phaseRangeBoost;
                 charge = 0f;
 
-                any = false;
+                if(LogicOptimizer.hasDamagedAllyBuilding(team, x, y, realRange)){
+                    any = false;
 
-                indexer.eachBlock(this, realRange, b -> b.damaged() && !b.isHealSuppressed(), other -> {
-                    other.heal(other.maxHealth() * (healPercent + phaseHeat * phaseBoost) / 100f * efficiency);
-                    other.recentlyHealed();
-                    Fx.healBlockFull.at(other.x, other.y, other.block.size, baseColor, other.block);
-                    any = true;
-                });
+                    indexer.eachBlock(this, realRange, b -> b.damaged() && !b.isHealSuppressed(), other -> {
+                        other.heal(other.maxHealth() * (healPercent + phaseHeat * phaseBoost) / 100f * efficiency);
+                        other.recentlyHealed();
+                        Fx.healBlockFull.at(other.x, other.y, other.block.size, baseColor, other.block);
+                        any = true;
+                    });
 
-                if(any){
-                    mendSound.at(this, 1f + Mathf.range(0.1f), mendSoundVolume);
+                    if(any){
+                        mendSound.at(this, 1f + Mathf.range(0.1f), mendSoundVolume);
+                    }
                 }
             }
         }

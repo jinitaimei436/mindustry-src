@@ -88,6 +88,14 @@ public class LiquidTurret extends Turret{
         }
 
         @Override
+        protected float targetSearchInterval(){
+            if(extinguish && liquids.current().canExtinguish()){
+                return target != null ? newTargetInterval : targetInterval;
+            }
+            return super.targetSearchInterval();
+        }
+
+        @Override
         protected void findTarget(){
             if(extinguish && liquids.current().canExtinguish()){
                 int tx = World.toTile(x), ty = World.toTile(y);

@@ -1835,6 +1835,7 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
         if(was){
             indexer.addIndex(tile);
             Events.fire(teamChangeEvent.set(last, self()));
+            LogicOptimizer.markBuildingTeamChanged(self());
             pathfinder.updateTile(tile);
             updateProximity();
         }
@@ -2094,6 +2095,9 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
         }
 
         indexer.notifyHealthChanged(self());
+        if(health > 0f && damaged()){
+            LogicOptimizer.markBuildingDamaged(self());
+        }
     }
 
     @Override
