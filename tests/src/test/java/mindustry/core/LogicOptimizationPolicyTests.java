@@ -185,5 +185,12 @@ public class LogicOptimizationPolicyTests{
         assertFalse(grid.hasPotentialHostile(1, 0, 160f, 160f, 80f, false, false, true));
         assertTrue(grid.hasPotentialHostile(1, 0, 800f, 800f, 80f, false, false, true));
         assertTrue(grid.hasDamagedTeamBuilding(1, 400f, 400f, 80f));
+
+        // Cancel mid-rebuild leaves live active buffer intact and clears staging flag.
+        grid.beginBuildingRebuild();
+        assertTrue(grid.isStagingBuildingActive());
+        grid.cancelBuildingRebuild();
+        assertFalse(grid.isStagingBuildingActive());
+        assertTrue(grid.hasPotentialHostile(1, 0, 800f, 800f, 80f, false, false, true));
     }
 }

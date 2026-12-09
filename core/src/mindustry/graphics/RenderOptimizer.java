@@ -62,6 +62,9 @@ public final class RenderOptimizer{
 
     public static void setMode(int mode){
         int clamped = RenderOptimizationPolicy.clampMode(mode);
+        if(modeInitialized && cachedMode == clamped){
+            return;
+        }
         cachedMode = clamped;
         modeInitialized = true;
         if(Core.settings != null){

@@ -20,7 +20,7 @@ public class SectorConveyorTests{
 
     @Test
     void versionForkTagIsV32(){
-        assertEquals("v4.6", Version.forkVersion);
+        assertEquals("v5.0", Version.forkVersion);
     }
 
     @Test

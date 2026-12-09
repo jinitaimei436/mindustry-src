@@ -614,6 +614,7 @@ public class BlockIndexer{
             //record in list of buildings
             data.buildings.add(tile.build);
             state.teams.markTeamUsed(team);
+            LogicOptimizer.onBuildingIndexed(tile.build);
             targetTypes.add(tile.build);
 
             //save indices for fast lookup

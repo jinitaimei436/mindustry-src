@@ -20,12 +20,13 @@ Mindustry（Java）fork 的**纯代码镜像**：只有 `core/src` 和 `tests/sr
 
 | 功能 | 文件 | 说明 |
 |---|---|---|
+| 紫/绿/青三档性能优化（v5.0） | `graphics/RenderOptimizationPolicy`+`RenderOptimizer`、`core/LogicOptimizationPolicy`+`LogicOptimizer`、`core/StateOptimizationPolicy`+`StateOptimizer` | 图形设渲染优化（默认普通），游戏设逻辑/状态优化（默认关闭，联机最高档仲裁并显示当前房间全局档位），保留 1 秒全球同步与宏观 AI 原版频率 |
 | 战术 AI（v4.6，M1~M4 + 性能优化 + Dev 可视化） | `ai/tactical/` 下 14 个类：`TacticalAIControllerHub`、`TacticalFieldGrid`+`TacticalWorldScanner`、`TacticalPathSolver`、`EnemyTheaterCommander`+`EnemySquad`+`TacticalStrategyPolicy`、`TacticalUnitAI`+`TacticalUnitProfile`+`TacticalMicroPolicy`+`TacticalFocusFireSelector`+`TacticalDomain`、`TacticalDoctrinePolicy`、`TacticalAIDebugRenderer`（配套 `ui/fragments/TacticalAIDebugFragment`） | 规则开关 `Rules.experimentalTacticalAi` 默认关闭；星球难度界面含条件展开的“敌方变换战术提示”；设置→Dev 含“可视化敌方实验性ai逻辑” |
 | 区块传送带 | `game/logistics/SectorConveyorManager`、`SectorConveyorMath`、`world/blocks/distribution/SectorConveyorPort`、`game/strategy/CrossSectorConveyorExtension` | 跨区块物流 |
 | 全局战略 | `game/strategy/GlobalStrategyManager` | 远程档案、跨行星 |
 | 电力枢纽 | `world/blocks/power/SurgeSectorPowerHub` | 注意在 `world/blocks/power/`，不是 `power/` |
 | 兵员发射台 | `world/blocks/campaign/TroopLaunchPad` | 空投/增援 |
-| 对应测试 | `tests/src/test/java/mindustry/game/logistics/SectorConveyorTests`、`.../ai/tactical/TacticalAIM1~M4Tests` 等共 12 个单测 | 改动后优先跑 |
+| 对应测试 | `tests/src/test/java/mindustry/core/{Logic,State}OptimizationPolicyTests`、`graphics/RenderOptimizationPolicyTests`、`game/logistics/SectorConveyorTests`、`ai/tactical/TacticalAIM1~M4Tests` 等共 15 个单测 | 改动后优先跑 |
 
 ## 4. 进行中的工作与状态说明（不是 bug，别顺手"修好"）
 
@@ -63,7 +64,7 @@ BuildingComp.java 75K · ControlPathfinder.java 68K
 
 | 文档 | 状态 |
 |---|---|
-| `docs/AI交接文档_v4.6.md` | **当前权威**（对应 `v4.6` 完整整合版，接手必读） |
+| `docs/AI交接文档_v5.0.md` | **当前权威**（对应 `v5.0` 完整整合版，接手必读） |
 | `docs/archive/v3.2版本速率一览图表.md` | 已过时，仅数值参考 |
 | `docs/archive/INDEX.md` | 归档说明 |
 

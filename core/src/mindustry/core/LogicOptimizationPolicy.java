@@ -285,6 +285,10 @@ public final class LogicOptimizationPolicy{
             return stagingBuildingActive;
         }
 
+        public void cancelBuildingRebuild(){
+            stagingBuildingActive = false;
+        }
+
         public void setUnitDataReady(boolean ready){
             this.unitDataReady = ready;
         }

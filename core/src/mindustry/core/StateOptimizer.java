@@ -54,7 +54,9 @@ public final class StateOptimizer{
         });
 
         Events.on(ResetEvent.class, e -> {
-            onSessionReset();
+            if(net == null || !net.active()){
+                onSessionReset();
+            }
         });
 
         Events.on(PlayerJoin.class, e -> {
@@ -137,13 +139,16 @@ public final class StateOptimizer{
 
     public static void setLocalMode(int mode){
         int clamped = StateOptimizationPolicy.clampMode(mode);
+        if(localModeLoaded && localMode == clamped){
+            return;
+        }
         localMode = clamped;
         localModeLoaded = true;
         if(Core.settings != null){
             Core.settings.put(SETTING_MODE, clamped);
         }
 
-        if(net != null && net.client()){
+        if(net != null && net.isConnectedClient()){
             reportLocalModeToServer();
         }else if(net != null && net.server()){
             int before = arbiter.getEffectiveMode();
@@ -160,11 +165,11 @@ public final class StateOptimizer{
      * Returns the simulation-wide arbitrated mode:
      * - Singleplayer: local setting.
      * - Host/server: max(host setting, all connected clients' settings).
-     * - Client: host-broadcasted mode (safely MODE_OFF against an unmodified server).
+     * - Client (co-located or detached): host-broadcasted mode (safely MODE_OFF against an unmodified server).
      */
     public static int getMode(){
         if(net != null){
-            if(net.client()){
+            if(net.isConnectedClient()){
                 return remoteSyncReceived ? remoteSyncedMode : StateOptimizationPolicy.MODE_OFF;
             }
             if(net.server()){
@@ -199,7 +204,7 @@ public final class StateOptimizer{
     }
 
     public static void reportLocalModeToServer(){
-        if(net == null || !net.client()) return;
+        if(net == null || !net.isConnectedClient()) return;
         Call.serverPacketReliable(PACKET_CLIENT_REPORT, Integer.toString(getLocalMode()));
     }
 

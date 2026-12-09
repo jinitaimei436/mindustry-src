@@ -75,7 +75,11 @@ public final class LogicOptimizer{
         });
 
         Events.on(ResetEvent.class, e -> {
-            onSessionReset();
+            if(net == null || !net.active()){
+                onSessionReset();
+            }else{
+                resetGridState();
+            }
         });
 
         Events.on(BlockBuildEndEvent.class, e -> {
@@ -181,14 +185,16 @@ public final class LogicOptimizer{
 
     public static void setLocalMode(int mode){
         int clamped = LogicOptimizationPolicy.clampMode(mode);
-        boolean changed = !localModeLoaded || localMode != clamped;
+        if(localModeLoaded && localMode == clamped){
+            return;
+        }
         localMode = clamped;
         localModeLoaded = true;
         if(Core.settings != null){
             Core.settings.put(SETTING_MODE, clamped);
         }
 
-        if(net != null && net.client()){
+        if(net != null && net.isConnectedClient()){
             reportLocalModeToServer();
         }else if(net != null && net.server()){
             int before = arbiter.getEffectiveMode();
@@ -199,9 +205,7 @@ public final class LogicOptimizer{
             }
         }else{
             arbiter.setHostMode(clamped);
-            if(changed){
-                invalidateGridForModeSwitch();
-            }
+            invalidateGridForModeSwitch();
         }
     }
 
@@ -209,11 +213,11 @@ public final class LogicOptimizer{
      * Returns the active simulation-wide mode:
      * - Singleplayer: local setting.
      * - Host/server: max(host setting, all connected clients' settings).
-     * - Client: host-broadcasted session mode (safely MODE_OFF if connected to an unmodified server).
+     * - Client (co-located or detached): host-broadcasted session mode (safely MODE_OFF against an unmodified server).
      */
     public static int getMode(){
         if(net != null){
-            if(net.client()){
+            if(net.isConnectedClient()){
                 return remoteSyncReceived ? remoteSyncedMode : LogicOptimizationPolicy.MODE_OFF;
             }
             if(net.server()){
@@ -329,6 +333,16 @@ public final class LogicOptimizer{
         presenceGrid.markStagingBuilding(swapped.team.id, swapped.tileX(), swapped.tileY(), swapped.damaged());
     }
 
+    /**
+     * Called when BlockIndexer indexes a newly placed/loaded building (including script/world-processor tiles)
+     * so both live and active chunked-staging presence buffers observe it immediately.
+     */
+    public static void onBuildingIndexed(@Nullable Building build){
+        if(build == null || build.dead() || build.team == null || !isEnabled()) return;
+        if(lastWorldW <= 0 || lastWorldH <= 0) return;
+        presenceGrid.markBuilding(build.team.id, build.tileX(), build.tileY(), build.damaged());
+    }
+
     // ---- Policy queries for hot building loops ----
 
     public static int getJammedConveyorBackoffFrames(){
@@ -395,9 +409,9 @@ public final class LogicOptimizer{
     private static void refreshBuildings(){
         presenceGrid.clearBuildings();
         if(state != null && state.teams != null){
-            var active = state.teams.getActive();
-            for(int t = 0; t < active.size; t++){
-                TeamData data = active.items[t];
+            var teams = state.teams.present.size > 0 ? state.teams.present : state.teams.getActive();
+            for(int t = 0; t < teams.size; t++){
+                TeamData data = teams.items[t];
                 if(data == null || data.team == null) continue;
                 int teamId = data.team.id;
                 var builds = data.buildings;
@@ -416,9 +430,9 @@ public final class LogicOptimizer{
         int totalBuildings = 0;
         buildingChunkTeams.clear();
         if(state != null && state.teams != null){
-            var active = state.teams.getActive();
-            for(int t = 0; t < active.size; t++){
-                TeamData data = active.items[t];
+            var teams = state.teams.present.size > 0 ? state.teams.present : state.teams.getActive();
+            for(int t = 0; t < teams.size; t++){
+                TeamData data = teams.items[t];
                 if(data != null && data.team != null && data.buildings != null){
                     buildingChunkTeams.add(data);
                     totalBuildings += data.buildings.size;
@@ -500,12 +514,13 @@ public final class LogicOptimizer{
         buildingChunkTeamIdx = 0;
         buildingChunkBuildIdx = 0;
         buildingChunkTeams.clear();
+        presenceGrid.cancelBuildingRebuild();
         presenceGrid.setUnitDataReady(false);
         presenceGrid.setBuildingDataReady(false);
     }
 
     public static void reportLocalModeToServer(){
-        if(net == null || !net.client()) return;
+        if(net == null || !net.isConnectedClient()) return;
         Call.serverPacketReliable(PACKET_CLIENT_REPORT, Integer.toString(getLocalMode()));
     }
 
