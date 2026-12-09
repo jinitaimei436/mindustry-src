@@ -163,7 +163,7 @@ public class StackConveyor extends Block implements Autotiler{
                 Draw.z(Layer.block - 0.1f);
             }
 
-            if(link == -1 || from == null || lastItem == null) return;
+            if(link == -1 || from == null || lastItem == null || !RenderOptimizer.shouldDrawConveyorItems()) return;
 
             int fromRot = from.build == null ? rotation : from.build.rotation;
 

@@ -127,6 +127,7 @@ public class BaseShield extends Block{
                 float radius = radius();
 
                 Draw.z(Layer.shields);
+                RenderOptimizer.markShieldDrawn();
 
                 Draw.color(shieldColor == null ? team.color : shieldColor, Color.white, Mathf.clamp(hit));
 

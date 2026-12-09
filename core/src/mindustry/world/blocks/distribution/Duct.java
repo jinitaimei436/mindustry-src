@@ -163,7 +163,7 @@ public class Duct extends Block implements Autotiler{
             }
 
             //draw item
-            if(!under && current != null){
+            if(!under && current != null && RenderOptimizer.shouldDrawConveyorItems()){
                 Draw.z(Layer.blockUnder + 0.1f);
                 Tmp.v1.set(Geometry.d4x(recDir) * tilesize / 2f, Geometry.d4y(recDir) * tilesize / 2f)
                 .lerp(Geometry.d4x(r) * tilesize / 2f, Geometry.d4y(r) * tilesize / 2f,

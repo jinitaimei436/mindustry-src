@@ -22,6 +22,7 @@ import mindustry.core.*;
 import mindustry.ctype.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
+import mindustry.graphics.*;
 import mindustry.input.*;
 import mindustry.type.*;
 import mindustry.ui.*;
@@ -422,6 +423,26 @@ public class SettingsMenuDialog extends BaseDialog{
                 return i + "";
             });
         }
+
+        SettingsTable.SliderSetting renderOptSetting = new SettingsTable.SliderSetting(
+            RenderOptimizer.SETTING_MODE,
+            RenderOptimizationPolicy.MODE_STANDARD,
+            RenderOptimizationPolicy.MODE_OFF,
+            RenderOptimizationPolicy.MODE_AGGRESSIVE,
+            1,
+            mode -> RenderOptimizer.modeLabel(mode),
+            mode -> RenderOptimizer.setMode(mode)
+        );
+        renderOptSetting.title = bundle.get(
+            "setting." + RenderOptimizer.SETTING_MODE + ".name",
+            "渲染优化模式"
+        );
+        renderOptSetting.description = bundle.get(
+            "setting." + RenderOptimizer.SETTING_MODE + ".description",
+            "关闭（原版）：保持原版完整渲染管线。\n普通（保真）：无损跳过空离屏缓冲、光照视锥裁剪、地形缓存分帧重绘、极远缩略图隐藏传送带物品与同位置微粒去重，保持原版画面观感。\n激进（低端机）：面向低端设备进一步收紧远距细节、简化远距非炮塔多图层建筑并压缩装饰灯光与微粒，优先保障大基地团战帧率。"
+        );
+        settings.defaults(RenderOptimizer.SETTING_MODE, RenderOptimizationPolicy.MODE_STANDARD);
+        graphics.pref(renderOptSetting);
 
         graphics.sliderPref("uiEdgePadding", 0, 0, 100, s -> s + "px", s -> {
             if(ui != null){

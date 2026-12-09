@@ -146,6 +146,8 @@ public class Effect{
         if(!shouldCreate()) return;
 
         if(Core.camera.bounds(Tmp.r1).overlaps(Tmp.r2.setCentered(x, y, clip))){
+            if(!RenderOptimizer.shouldAllowEffect(this, x, y, data)) return;
+
             if(!initialized){
                 initialized = true;
                 init();
@@ -177,6 +179,7 @@ public class Effect{
     public float render(int id, Color color, float life, float lifetime, float rotation, float x, float y, Object data){
         container.set(id, color, life, lifetime, rotation, x, y, data);
         Draw.z(layer);
+        RenderOptimizer.onEffectRendered(layer);
         Draw.reset();
         render(container);
         Draw.reset();

@@ -376,6 +376,7 @@ abstract class BuilderComp implements Posc, Statusc, Teamc, Rotc{
 
         Lines.stroke(1f, plan.breaking ? Pal.remove : Pal.accent);
         Draw.z(Layer.buildBeam);
+        RenderOptimizer.markBuildBeamDrawn();
 
         Draw.alpha(buildAlpha);
 

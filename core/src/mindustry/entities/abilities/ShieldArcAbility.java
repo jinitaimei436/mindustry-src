@@ -216,6 +216,7 @@ public class ShieldArcAbility extends Ability{
     public void draw(Unit unit){
         if(widthScale > 0.001f){
             Draw.z(Layer.shields);
+            RenderOptimizer.markShieldDrawn();
 
             Draw.color(color == null ? unit.type.shieldColor(unit) : color, Color.white, Mathf.clamp(alpha));
             var pos = paramPos.set(x, y).rotate(unit.rotation - 90f).add(unit);

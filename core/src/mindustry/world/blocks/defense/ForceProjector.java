@@ -310,6 +310,7 @@ public class ForceProjector extends Block{
                 float radius = realRadius();
 
                 if(radius > 0.001f){
+                    RenderOptimizer.markShieldDrawn();
                     Draw.color(team.color, Color.white, Mathf.clamp(hit));
 
                     if(renderer.animateShields){

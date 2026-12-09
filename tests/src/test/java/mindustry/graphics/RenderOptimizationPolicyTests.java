@@ -1,0 +1,170 @@
+package mindustry.graphics;
+
+import mindustry.graphics.RenderOptimizationPolicy.*;
+import org.junit.jupiter.api.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Pure-Java JUnit 5 unit tests for RenderOptimizationPolicy:
+ * - Mode 0 (Off / Vanilla): zero optimization side effects.
+ * - Mode 1 (Standard / Visual-Preserving): lossless FBO skip, light viewport clipping,
+ *   dirty chunk budgeting, stationary invalidation throttling, ultra-far conveyor item culling,
+ *   and tight micro-spark deduplication without dropping major effects or normal-zoom details.
+ * - Mode 2 (Aggressive / Low-End): tighter LOD thresholds, high-density protection,
+ *   multi-draw simplification trigger, conveyor freeze/cull, power laser/crack/small-light trimming,
+ *   and stricter micro-spark deduplication while protecting important lights and major explosions.
+ */
+public class RenderOptimizationPolicyTests{
+
+    @Test
+    void modeOffMatchesVanillaEverywhere(){
+        int off = RenderOptimizationPolicy.MODE_OFF;
+
+        assertEquals(off, RenderOptimizationPolicy.clampMode(-5));
+        assertEquals(off, RenderOptimizationPolicy.clampMode(0));
+        assertFalse(RenderOptimizationPolicy.isEnabled(off));
+        assertFalse(RenderOptimizationPolicy.shouldSkipIdleEffectFbo(off));
+        assertFalse(RenderOptimizationPolicy.shouldClipLightsToViewport(off));
+        assertEquals(0, RenderOptimizationPolicy.getMaxDirtyChunksPerFrame(off));
+        assertEquals(0, RenderOptimizationPolicy.getStaticInvalidationThrottleFrames(off));
+        assertEquals(RenderOptimizationPolicy.VANILLA_LOD_THRESHOLD_1, RenderOptimizationPolicy.getLodThreshold1(off), 0.0001f);
+        assertEquals(RenderOptimizationPolicy.VANILLA_LOD_THRESHOLD_2, RenderOptimizationPolicy.getLodThreshold2(off), 0.0001f);
+
+        assertTrue(RenderOptimizationPolicy.shouldDrawConveyorItems(off, 0.1f, true));
+        assertTrue(RenderOptimizationPolicy.shouldAnimateConveyorBelt(off, 0.1f, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawPowerLasers(off, false, true));
+        assertFalse(RenderOptimizationPolicy.shouldSimplifyMultiDraw(off, false, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBlockCracks(off, false, true));
+        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(off, 10f, 0.1f, 9999, false, true));
+
+        EffectDedupTable table = new EffectDedupTable();
+        for(int i = 0; i < 10; i++){
+            assertTrue(table.shouldAllowEffect(off, 7, 100f, 100f, 12f, 24f, false, false, 9999, 10f, false, true));
+        }
+    }
+
+    @Test
+    void modeStandardPreservesVanillaVisualsWhileApplyingLosslessWins(){
+        int std = RenderOptimizationPolicy.MODE_STANDARD;
+
+        assertTrue(RenderOptimizationPolicy.isEnabled(std));
+        assertTrue(RenderOptimizationPolicy.shouldSkipIdleEffectFbo(std));
+        assertTrue(RenderOptimizationPolicy.shouldClipLightsToViewport(std));
+        assertEquals(RenderOptimizationPolicy.STANDARD_MAX_DIRTY_CHUNKS_PER_FRAME, RenderOptimizationPolicy.getMaxDirtyChunksPerFrame(std));
+        assertEquals(RenderOptimizationPolicy.STANDARD_STATIC_INVALIDATION_THROTTLE_FRAMES, RenderOptimizationPolicy.getStaticInvalidationThrottleFrames(std));
+
+        // Standard mode NEVER tightens vanilla Lod thresholds or hides normal-zoom details
+        assertEquals(RenderOptimizationPolicy.VANILLA_LOD_THRESHOLD_1, RenderOptimizationPolicy.getLodThreshold1(std), 0.0001f);
+        assertEquals(RenderOptimizationPolicy.VANILLA_LOD_THRESHOLD_2, RenderOptimizationPolicy.getLodThreshold2(std), 0.0001f);
+        assertTrue(RenderOptimizationPolicy.shouldAnimateConveyorBelt(std, 0.2f, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawPowerLasers(std, false, true));
+        assertFalse(RenderOptimizationPolicy.shouldSimplifyMultiDraw(std, false, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBlockCracks(std, false, true));
+
+        // Conveyor items stay visible at close/mid/normal-far zoom, only culled when sub-pixel (< 0.42f)
+        assertTrue(RenderOptimizationPolicy.shouldDrawConveyorItems(std, 1.5f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawConveyorItems(std, 0.5f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawConveyorItems(std, 0.42f, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawConveyorItems(std, 0.41f, false));
+    }
+
+    @Test
+    void modeAggressiveProtectsLowEndDevicesAndRespondsToHighDensity(){
+        int agg = RenderOptimizationPolicy.MODE_AGGRESSIVE;
+
+        assertEquals(agg, RenderOptimizationPolicy.clampMode(99));
+        assertTrue(RenderOptimizationPolicy.getLodThreshold1(agg) > RenderOptimizationPolicy.VANILLA_LOD_THRESHOLD_1);
+        assertTrue(RenderOptimizationPolicy.getLodThreshold2(agg) > RenderOptimizationPolicy.VANILLA_LOD_THRESHOLD_2);
+        assertEquals(RenderOptimizationPolicy.AGGRESSIVE_MAX_DIRTY_CHUNKS_PER_FRAME, RenderOptimizationPolicy.getMaxDirtyChunksPerFrame(agg));
+        assertEquals(RenderOptimizationPolicy.AGGRESSIVE_STATIC_INVALIDATION_THROTTLE_FRAMES, RenderOptimizationPolicy.getStaticInvalidationThrottleFrames(agg));
+
+        assertFalse(RenderOptimizationPolicy.isHighDensity(agg, 799));
+        assertTrue(RenderOptimizationPolicy.isHighDensity(agg, 800));
+        assertFalse(RenderOptimizationPolicy.isHighDensity(RenderOptimizationPolicy.MODE_STANDARD, 2000));
+
+        // Close zoom & normal density keeps full detail
+        assertTrue(RenderOptimizationPolicy.shouldDrawConveyorItems(agg, 1.5f, false));
+        assertTrue(RenderOptimizationPolicy.shouldAnimateConveyorBelt(agg, 1.5f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawPowerLasers(agg, true, false));
+        assertFalse(RenderOptimizationPolicy.shouldSimplifyMultiDraw(agg, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBlockCracks(agg, true, false));
+
+        // Mid-far zoom or high density triggers aggressive cuts
+        assertFalse(RenderOptimizationPolicy.shouldDrawConveyorItems(agg, 0.90f, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawConveyorItems(agg, 2.0f, true));
+        assertFalse(RenderOptimizationPolicy.shouldAnimateConveyorBelt(agg, 0.90f, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawPowerLasers(agg, false, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawPowerLasers(agg, true, true));
+        assertTrue(RenderOptimizationPolicy.shouldSimplifyMultiDraw(agg, false, false));
+        assertTrue(RenderOptimizationPolicy.shouldSimplifyMultiDraw(agg, true, true));
+        assertFalse(RenderOptimizationPolicy.shouldDrawBlockCracks(agg, false, false));
+    }
+
+    @Test
+    void lightViewportClippingAndBudgetsProtectImportantLights(){
+        // Viewport [100, 300] x [100, 200]
+        assertTrue(RenderOptimizationPolicy.isCircleInViewport(150f, 150f, 10f, 100f, 100f, 300f, 200f));
+        assertTrue(RenderOptimizationPolicy.isCircleInViewport(85f, 150f, 20f, 100f, 100f, 300f, 200f));
+        assertFalse(RenderOptimizationPolicy.isCircleInViewport(70f, 150f, 20f, 100f, 100f, 300f, 200f));
+
+        assertTrue(RenderOptimizationPolicy.isSegmentInViewport(50f, 150f, 110f, 150f, 4f, 100f, 100f, 300f, 200f));
+        assertFalse(RenderOptimizationPolicy.isSegmentInViewport(10f, 10f, 80f, 80f, 5f, 100f, 100f, 300f, 200f));
+
+        // Standard mode: static block lights cap at 220 so dynamic unit/bullet lights retain guaranteed headroom up to 320 (and 420 for important)
+        int std = RenderOptimizationPolicy.MODE_STANDARD;
+        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 219, false, true, true));
+        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 220, false, true, true));
+        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 220, false, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 319, false, true, false));
+        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 320, false, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 120f, 0.7f, 350, false, true, false));
+        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 120f, 0.7f, 420, false, true, false));
+
+        // Aggressive mode: trims small decorative static block lights at far zoom / high density,
+        // while keeping dynamic unit/bullet lights and important large lights visible
+        int agg = RenderOptimizationPolicy.MODE_AGGRESSIVE;
+        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 40f, 0.4f, 10, true, false, true));
+        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 40f, 0.4f, 10, false, false, true));
+        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 40f, 0.4f, 10, true, true, true));
+        // Static block lights cap at 56, leaving 56..95 reserved for units/bullets (even small bullet lights!)
+        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 80f, 0.5f, 56, true, false, true));
+        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 40f, 0.4f, 56, false, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 120f, 0.7f, 100, false, true, false));
+        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 120f, 0.7f, 144, false, true, false));
+    }
+
+    @Test
+    void effectDedupDeduplicatesLocalSparksWithoutDroppingMajorOrParentedEffects(){
+        EffectDedupTable table = new EffectDedupTable();
+        int std = RenderOptimizationPolicy.MODE_STANDARD;
+        int agg = RenderOptimizationPolicy.MODE_AGGRESSIVE;
+
+        // First small spark in cell passes; duplicate in same 2x2 tile cell within 2 ticks is suppressed
+        assertTrue(table.shouldAllowEffect(std, 42, 100f, 100f, 18f, 32f, false, false, 50, 100f, true, false));
+        assertFalse(table.shouldAllowEffect(std, 42, 105f, 104f, 18f, 32f, false, false, 51, 101f, true, false));
+
+        // Different effect ID at same spot still passes
+        assertTrue(table.shouldAllowEffect(std, 43, 105f, 104f, 18f, 32f, false, false, 51, 101f, true, false));
+
+        // Same effect ID after 2-tick window passes again
+        assertTrue(table.shouldAllowEffect(std, 42, 105f, 104f, 18f, 32f, false, false, 51, 102.5f, true, false));
+
+        // Time reset / map reload (nowTicks < previous) must NEVER falsely suppress
+        assertTrue(table.shouldAllowEffect(std, 42, 105f, 104f, 18f, 32f, false, false, 10, 1.0f, true, false));
+
+        // Soft cap drops tiny sparks in Standard (>=450) and Aggressive (>=140)
+        assertFalse(table.shouldAllowEffect(std, 99, 500f, 500f, 18f, 32f, false, false, 450, 200f, true, false));
+        assertFalse(table.shouldAllowEffect(agg, 99, 500f, 500f, 30f, 70f, false, false, 140, 200f, true, false));
+
+        // Major explosions (lifetime > 40 or clip > 96), parent-attached effects, and critical layers ALWAYS pass even above cap
+        assertTrue(table.shouldAllowEffect(agg, 99, 500f, 500f, 60f, 32f, false, false, 500, 200f, false, true));
+        assertTrue(table.shouldAllowEffect(agg, 99, 500f, 500f, 18f, 140f, false, false, 500, 200f, false, true));
+        assertTrue(table.shouldAllowEffect(agg, 99, 500f, 500f, 18f, 32f, true, false, 500, 200f, false, true));
+        assertTrue(table.shouldAllowEffect(agg, 99, 500f, 500f, 18f, 32f, false, true, 500, 200f, false, true));
+
+        // Aggressive mode drops tiny decorative sparks when zoomed out (!lod2)
+        assertFalse(table.shouldAllowEffect(agg, 77, 800f, 800f, 20f, 40f, false, false, 10, 300f, false, false));
+        assertTrue(table.shouldAllowEffect(agg, 77, 800f, 800f, 20f, 40f, false, false, 10, 300f, true, false));
+    }
+}

@@ -31,8 +31,7 @@ public class LightRenderer{
 
     public void add(float x, float y, float radius, Color color, float opacity){
         if(!enabled() || radius <= 0f) return;
-
-        //TODO: clipping.
+        if(!RenderOptimizer.shouldAcceptCircleLight(x, y, radius, opacity)) return;
 
         float res = Color.toFloatBits(color.r, color.g, color.b, opacity);
 
@@ -50,10 +49,13 @@ public class LightRenderer{
     }
 
     public void add(float x, float y, TextureRegion region, float rotation, Color color, float opacity){
-        if(!enabled()) return;
+        if(!enabled() || region == null) return;
+
+        float xscl = Draw.xscl, yscl = Draw.yscl;
+        float halfExtent = Math.max(Math.abs(region.width * region.scl() * xscl), Math.abs(region.height * region.scl() * yscl)) * 0.75f;
+        if(!RenderOptimizer.isRegionLightInViewport(x, y, halfExtent)) return;
 
         float res = color.toFloatBits();
-        float xscl = Draw.xscl, yscl = Draw.yscl;
         add(() -> {
             Draw.color(res);
             Draw.alpha(opacity);
@@ -65,6 +67,7 @@ public class LightRenderer{
 
     public void line(float x, float y, float x2, float y2, float stroke, Color tint, float alpha){
         if(!enabled()) return;
+        if(!RenderOptimizer.isLineLightInViewport(x, y, x2, y2, stroke)) return;
 
         add(() -> {
             Draw.color(tint, alpha);
@@ -224,6 +227,7 @@ public class LightRenderer{
 
         lights.clear();
         circleIndex = 0;
+        RenderOptimizer.beginLightPass();
     }
 
     static class CircleLight{

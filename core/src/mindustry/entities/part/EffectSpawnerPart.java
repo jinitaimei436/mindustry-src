@@ -44,6 +44,7 @@ public class EffectSpawnerPart extends DrawPart{
 
                 float z = Draw.z();
                 Draw.z(Layer.buildBeam);
+                RenderOptimizer.markBuildBeamDrawn();
                 Draw.color(Color.red);
                 Draw.rect("error", v1.x, v1.y, width, height, rot - 90f);
                 Draw.color();

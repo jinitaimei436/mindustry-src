@@ -494,7 +494,7 @@ public class PowerNode extends PowerBlock{
 
         @Override
         public void draw(){
-            if(Mathf.zero(Renderer.laserOpacity) || isPayload() || team == Team.derelict) return;
+            if(Mathf.zero(Renderer.laserOpacity) || isPayload() || team == Team.derelict || !RenderOptimizer.shouldDrawPowerLasers()) return;
 
             Draw.z(powerLayer);
             setupColor(power.graph.getSatisfaction());

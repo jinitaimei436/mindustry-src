@@ -51,6 +51,7 @@ public class ShieldWall extends Wall{
                 float radius = shieldRadius * tilesize * size / 2f;
 
                 Draw.z(Layer.shields);
+                RenderOptimizer.markShieldDrawn();
 
                 Draw.color(team.color, Color.white, Mathf.clamp(hit));
 

@@ -629,6 +629,7 @@ public class UnitAssembler extends PayloadBlock{
             Draw.reset();
 
             Draw.z(Layer.buildBeam);
+            RenderOptimizer.markBuildBeamDrawn();
 
             //draw unit silhouette
             Draw.mixcol(Tmp.c1.set(Pal.accent).lerp(Pal.remove, invalidWarmup), 1f);

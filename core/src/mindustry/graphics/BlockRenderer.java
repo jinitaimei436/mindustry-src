@@ -48,6 +48,8 @@ public class BlockRenderer{
 
     private boolean hadMapLimit;
     private int lastCamX, lastCamY, lastRangeX, lastRangeY;
+    private boolean pendingViewRebuild = false;
+    private long lastViewRebuildFrame = -100L;
     private Team lastTeam;
     private float brokenFade = 0f;
     private FrameBuffer shadows = new FrameBuffer();
@@ -70,6 +72,7 @@ public class BlockRenderer{
     private Seq<IntSeq>[] queuedCacheDraws = new Seq[BuildingCacheLayer.amount];
     private IntSeq[] queuedCacheIndices = new IntSeq[BuildingCacheLayer.amount];
     private IntSet dirtyChunks = new IntSet();
+    private final IntSeq dirtyChunksBatch = new IntSeq();
 
     //only used when blockDrawCountDebug = true
     private ObjectIntMap<Block> blockDrawSprites = new ObjectIntMap<>();
@@ -141,7 +144,7 @@ public class BlockRenderer{
             int rangey = (int)(camera.height / tilesize / 2) + 2;
 
             if(Math.abs(avgx - event.tile.x) <= rangex && Math.abs(avgy - event.tile.y) <= rangey){
-                lastCamY = lastCamX = -99; //invalidate camera position so blocks get updated
+                pendingViewRebuild = true;
             }
 
             invalidateTile(event.tile);
@@ -250,7 +253,12 @@ public class BlockRenderer{
 
         shadowEvents.clear();
         updateFloors.clear();
+        dirtyChunks.clear();
+        dirtyChunksBatch.clear();
         lastCamY = lastCamX = -99; //invalidate camera position so blocks get updated
+        pendingViewRebuild = false;
+        lastViewRebuildFrame = -100L;
+        RenderOptimizer.resetWorldState();
         hadMapLimit = state.rules.limitMapArea;
 
         shadows.getTexture().setFilter(TextureFilter.linear, TextureFilter.linear);
@@ -536,9 +544,18 @@ public class BlockRenderer{
         }
 
 
-        if(avgx == lastCamX && avgy == lastCamY && lastRangeX == rangex && lastRangeY == rangey && lastTeam == player.team()){
-            return;
+        boolean cameraMoved = avgx != lastCamX || avgy != lastCamY || lastRangeX != rangex || lastRangeY != rangey || lastTeam != player.team();
+        if(!cameraMoved){
+            if(!pendingViewRebuild){
+                return;
+            }
+            int throttle = RenderOptimizer.getStaticInvalidationThrottleFrames();
+            if(throttle > 0 && (graphics.getFrameId() - lastViewRebuildFrame) < throttle){
+                return;
+            }
         }
+        pendingViewRebuild = false;
+        lastViewRebuildFrame = graphics.getFrameId();
 
         chunksToDraw.clear();
         chunksToDrawSet.clear();
@@ -598,6 +615,8 @@ public class BlockRenderer{
             }
         });
 
+        RenderOptimizer.setVisibleDynamicBlockCount(tileview.size);
+
         for(var seq : queuedCacheIndices){
             seq.clear();
         }
@@ -609,7 +628,10 @@ public class BlockRenderer{
         }
 
         //begin by checking any stale/uncached chunks, and caching them if necessary
-        chunksToDraw.each(xy -> {
+        int maxDirty = RenderOptimizer.getMaxDirtyChunksPerFrame();
+        int rebuiltDirty = 0;
+        for(int idx = 0; idx < chunksToDraw.size; idx++){
+            int xy = chunksToDraw.items[idx];
             int cx = Point2.x(xy);
             int cy = Point2.y(xy);
             CacheChunk chunk = cacheChunks[cx][cy];
@@ -618,9 +640,23 @@ public class BlockRenderer{
                     cacheChunk(i, cx, cy);
                 }
             }else{
+                boolean hasDirty = false;
                 for(int i = 0; i < BuildingCacheLayer.amount; i++){
                     if(chunk.dirty[i]){
-                        cacheChunk(i, cx, cy);
+                        hasDirty = true;
+                        break;
+                    }
+                }
+                if(hasDirty){
+                    if(maxDirty <= 0 || rebuiltDirty < maxDirty){
+                        for(int i = 0; i < BuildingCacheLayer.amount; i++){
+                            if(chunk.dirty[i]){
+                                cacheChunk(i, cx, cy);
+                            }
+                        }
+                        rebuiltDirty++;
+                    }else{
+                        dirtyChunks.add(xy);
                     }
                 }
             }
@@ -635,7 +671,7 @@ public class BlockRenderer{
                 }
                 cacheIDsToDraw.add(chunk.cacheIds[layer]);
             }
-        });
+        }
 
         lastCamX = avgx;
         lastCamY = avgy;
@@ -666,6 +702,8 @@ public class BlockRenderer{
 
     public void drawBlocks(){
         Team pteam = player.team();
+        RenderOptimizer.setVisibleDynamicBlockCount(tileview.size);
+        boolean drawCracks = RenderOptimizer.shouldDrawBlockCracks();
 
         drawDestroyed();
 
@@ -677,17 +715,40 @@ public class BlockRenderer{
 
                 Draw.draw(z, () -> {
                     if(layer == 0){
-                        dirtyChunks.each(c -> {
-                            int cx = Point2.x(c), cy = Point2.y(c);
-                            var chunk = cacheChunks[cx][cy];
+                        if(!dirtyChunks.isEmpty()){
+                            int maxDirty = RenderOptimizer.getMaxDirtyChunksPerFrame();
+                            if(maxDirty <= 0 || dirtyChunks.size <= maxDirty){
+                                dirtyChunks.each(c -> {
+                                    int cx = Point2.x(c), cy = Point2.y(c);
+                                    var chunk = cacheChunks[cx][cy];
 
-                            for(int l = 0; l < BuildingCacheLayer.amount; l++){
-                                if(chunk == null || chunk.dirty[l]){
-                                    cacheChunk(l, Point2.x(c), Point2.y(c));
+                                    for(int l = 0; l < BuildingCacheLayer.amount; l++){
+                                        if(chunk == null || chunk.dirty[l]){
+                                            cacheChunk(l, cx, cy);
+                                        }
+                                    }
+                                });
+                                dirtyChunks.clear();
+                            }else{
+                                dirtyChunksBatch.clear();
+                                var it = dirtyChunks.iterator();
+                                while(it.hasNext && dirtyChunksBatch.size < maxDirty){
+                                    dirtyChunksBatch.add(it.next());
+                                }
+                                for(int bi = 0; bi < dirtyChunksBatch.size; bi++){
+                                    int c = dirtyChunksBatch.items[bi];
+                                    dirtyChunks.remove(c);
+                                    int cx = Point2.x(c), cy = Point2.y(c);
+                                    var chunk = cacheChunks[cx][cy];
+
+                                    for(int l = 0; l < BuildingCacheLayer.amount; l++){
+                                        if(chunk == null || chunk.dirty[l]){
+                                            cacheChunk(l, cx, cy);
+                                        }
+                                    }
                                 }
                             }
-                        });
-                        dirtyChunks.clear();
+                        }
 
                         //minor optimization: don't transfer the matrix every time
                         SpriteCache.getDefaultShader().bind();
@@ -745,7 +806,7 @@ public class BlockRenderer{
                         }
                     }
 
-                    if(build.damaged()){
+                    if(drawCracks && build.damaged()){
                         Draw.z(Layer.blockCracks);
                         build.drawCracks();
                         Draw.z(Layer.block);
@@ -801,6 +862,7 @@ public class BlockRenderer{
         //draw overlay of extra cached tiles (they otherwise wouldn't draw cracks / status overlays)
         for(int i = 0; i < tileExtraCachedView.size; i++){
             Building build = tileExtraCachedView.items[i];
+            if(!build.isAdded() || build.tile == null || build.tile.build != build) continue;
 
             boolean visible = !build.inFogTo(pteam);
 
@@ -815,7 +877,7 @@ public class BlockRenderer{
                     }
                 }
 
-                if(build.damaged()){
+                if(drawCracks && build.damaged()){
                     Draw.z(Layer.blockCracks);
                     build.drawCracks();
                 }
@@ -825,6 +887,7 @@ public class BlockRenderer{
         if(renderer.drawStatus && Lod.l2){
             for(int i = 0; i < tileWithConsumerView.size; i++){
                 Building build = tileWithConsumerView.items[i];
+                if(!build.isAdded() || build.tile == null || build.tile.build != build) continue;
                 if(build.wasVisible){
                     //always guaranteed to be player team
                     build.drawStatus();
@@ -833,28 +896,33 @@ public class BlockRenderer{
         }
 
         if(renderer.lights.enabled()){
-            //draw lights
-            for(int i = 0; i < lightview.size; i++){
-                Tile tile = lightview.items[i];
-                Building entity = tile.build;
+            //draw lights (bracketed so static block lights cannot exhaust dynamic unit/bullet light headroom)
+            RenderOptimizer.setBlockLightPass(true);
+            try{
+                for(int i = 0; i < lightview.size; i++){
+                    Tile tile = lightview.items[i];
+                    Building entity = tile.build;
 
-                if(entity != null){
-                    entity.drawLight();
-                }else if(tile.block().emitLight){
-                    tile.block().drawEnvironmentLight(tile);
-                }
-
-                if(!tile.block().obstructsLight){
-                    Floor floor = tile.floor();
-                    Floor overlay = tile.overlay();
-
-                    if(!floor.obstructsLight && overlay.emitLight){
-                        overlay.drawEnvironmentLight(tile);
+                    if(entity != null){
+                        entity.drawLight();
+                    }else if(tile.block().emitLight){
+                        tile.block().drawEnvironmentLight(tile);
                     }
-                    if(floor.forceDrawLight || (!overlay.obstructsLight && floor.emitLight)){
-                        floor.drawEnvironmentLight(tile);
+
+                    if(!tile.block().obstructsLight){
+                        Floor floor = tile.floor();
+                        Floor overlay = tile.overlay();
+
+                        if(!floor.obstructsLight && overlay.emitLight){
+                            overlay.drawEnvironmentLight(tile);
+                        }
+                        if(floor.forceDrawLight || (!overlay.obstructsLight && floor.emitLight)){
+                            floor.drawEnvironmentLight(tile);
+                        }
                     }
                 }
+            }finally{
+                RenderOptimizer.setBlockLightPass(false);
             }
         }
 

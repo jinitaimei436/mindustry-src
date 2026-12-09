@@ -5,7 +5,9 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
+import mindustry.graphics.*;
 import mindustry.world.*;
+import mindustry.world.blocks.defense.turrets.*;
 
 /** combined several DrawBlocks into one */
 public class DrawMulti extends DrawBlock{
@@ -31,6 +33,15 @@ public class DrawMulti extends DrawBlock{
 
     @Override
     public void draw(Building build){
+        if(RenderOptimizer.shouldSimplifyMultiDraw()
+            && build != null
+            && build.block != null
+            && !(build.block instanceof BaseTurret)
+            && build.block.fullIcon != null
+            && build.block.fullIcon.found()){
+            Draw.rect(build.block.fullIcon, build.x, build.y, build.drawrot());
+            return;
+        }
         for(var draw : drawers){
             draw.draw(build);
         }
