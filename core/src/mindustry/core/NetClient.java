@@ -219,8 +219,8 @@ public class NetClient implements ApplicationListener{
         });
 
         MultiSectorCoordinator.get().init();
-        LogicOptimizer.registerClientNet();
-        StateOptimizer.registerClientNet();
+        LogicOptimizer.registerClientNet(this);
+        StateOptimizer.registerClientNet(this);
     }
 
     public void addPacketHandler(String type, Cons<String> handler){

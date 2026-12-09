@@ -118,10 +118,14 @@ public final class LogicOptimizer{
 
     /** Registers client-side reliable sync packet handler (called from NetClient constructor). */
     public static void registerClientNet(){
-        if(clientNetRegistered || netClient == null) return;
+        registerClientNet(netClient);
+    }
+
+    public static void registerClientNet(@Nullable NetClient client){
+        if(clientNetRegistered || client == null) return;
         clientNetRegistered = true;
 
-        netClient.addPacketHandler(PACKET_SERVER_SYNC, contents -> {
+        client.addPacketHandler(PACKET_SERVER_SYNC, contents -> {
             int synced = LogicOptimizationPolicy.parseMode(contents, LogicOptimizationPolicy.MODE_OFF);
             boolean changed = !remoteSyncReceived || remoteSyncedMode != synced;
             remoteSyncReceived = true;
@@ -134,10 +138,14 @@ public final class LogicOptimizer{
 
     /** Registers server-side reliable report packet handler (called from NetServer constructor). */
     public static void registerServerNet(){
-        if(serverNetRegistered || netServer == null) return;
+        registerServerNet(netServer);
+    }
+
+    public static void registerServerNet(@Nullable NetServer server){
+        if(serverNetRegistered || server == null) return;
         serverNetRegistered = true;
 
-        netServer.addPacketHandler(PACKET_CLIENT_REPORT, (player, contents) -> {
+        server.addPacketHandler(PACKET_CLIENT_REPORT, (player, contents) -> {
             if(net == null || !net.server() || player == null) return;
             String key = peerKey(player);
             if(key == null) return;
@@ -411,12 +419,12 @@ public final class LogicOptimizer{
         if(state != null && state.teams != null){
             var teams = state.teams.present.size > 0 ? state.teams.present : state.teams.getActive();
             for(int t = 0; t < teams.size; t++){
-                TeamData data = teams.items[t];
+                TeamData data = teams.get(t);
                 if(data == null || data.team == null) continue;
                 int teamId = data.team.id;
                 var builds = data.buildings;
                 for(int i = 0; i < builds.size; i++){
-                    Building b = builds.items[i];
+                    Building b = builds.get(i);
                     if(b != null && !b.dead()){
                         presenceGrid.markBuilding(teamId, b.tileX(), b.tileY(), b.damaged());
                     }
@@ -432,7 +440,7 @@ public final class LogicOptimizer{
         if(state != null && state.teams != null){
             var teams = state.teams.present.size > 0 ? state.teams.present : state.teams.getActive();
             for(int t = 0; t < teams.size; t++){
-                TeamData data = teams.items[t];
+                TeamData data = teams.get(t);
                 if(data != null && data.team != null && data.buildings != null){
                     buildingChunkTeams.add(data);
                     totalBuildings += data.buildings.size;
@@ -460,7 +468,7 @@ public final class LogicOptimizer{
         int remaining = buildingChunkBudget;
 
         while(buildingChunkTeamIdx < buildingChunkTeams.size && remaining > 0){
-            TeamData data = buildingChunkTeams.items[buildingChunkTeamIdx];
+            TeamData data = buildingChunkTeams.get(buildingChunkTeamIdx);
             if(data == null || data.team == null || data.buildings == null || buildingChunkBuildIdx >= data.buildings.size){
                 buildingChunkTeamIdx++;
                 buildingChunkBuildIdx = 0;
@@ -471,7 +479,7 @@ public final class LogicOptimizer{
             var builds = data.buildings;
             int end = Math.min(builds.size, buildingChunkBuildIdx + remaining);
             for(int i = buildingChunkBuildIdx; i < end; i++){
-                Building b = builds.items[i];
+                Building b = builds.get(i);
                 if(b != null && !b.dead()){
                     presenceGrid.markStagingBuilding(teamId, b.tileX(), b.tileY(), b.damaged());
                 }

@@ -368,7 +368,7 @@ public class GlobalStrategyManager{
                 Seq<Building> pads = buildingTypes.get(padBlocks.get(p));
                 if(pads == null || pads.isEmpty()) continue;
                 for(int i = 0; i < pads.size; i++){
-                    Building build = pads.items[i];
+                    Building build = pads.get(i);
                     if(build == null || !build.enabled) continue;
                     if(build instanceof LandingPad.LandingPadBuild landingBuild && build.block instanceof LandingPad pad){
                         if(landingBuild.config != null){

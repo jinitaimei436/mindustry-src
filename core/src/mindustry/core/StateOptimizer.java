@@ -79,10 +79,14 @@ public final class StateOptimizer{
 
     /** Registers client-side reliable sync packet handler (called from NetClient constructor). */
     public static void registerClientNet(){
-        if(clientNetRegistered || netClient == null) return;
+        registerClientNet(netClient);
+    }
+
+    public static void registerClientNet(@Nullable NetClient client){
+        if(clientNetRegistered || client == null) return;
         clientNetRegistered = true;
 
-        netClient.addPacketHandler(PACKET_SERVER_SYNC, contents -> {
+        client.addPacketHandler(PACKET_SERVER_SYNC, contents -> {
             int synced = StateOptimizationPolicy.parseMode(contents, StateOptimizationPolicy.MODE_OFF);
             remoteSyncReceived = true;
             remoteSyncedMode = synced;
@@ -91,10 +95,14 @@ public final class StateOptimizer{
 
     /** Registers server-side reliable report packet handler (called from NetServer constructor). */
     public static void registerServerNet(){
-        if(serverNetRegistered || netServer == null) return;
+        registerServerNet(netServer);
+    }
+
+    public static void registerServerNet(@Nullable NetServer server){
+        if(serverNetRegistered || server == null) return;
         serverNetRegistered = true;
 
-        netServer.addPacketHandler(PACKET_CLIENT_REPORT, (player, contents) -> {
+        server.addPacketHandler(PACKET_CLIENT_REPORT, (player, contents) -> {
             if(net == null || !net.server() || player == null) return;
             String key = peerKey(player);
             if(key == null) return;

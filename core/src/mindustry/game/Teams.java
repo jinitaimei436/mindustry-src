@@ -198,7 +198,7 @@ public class Teams{
             markTeamUsed(state.rules.defaultTeam);
             markTeamUsed(state.rules.waveTeam);
             for(int i = 0; i < active.size; i++){
-                TeamData activeData = active.items[i];
+                TeamData activeData = active.get(i);
                 if(activeData != null) markTeamUsed(activeData.team);
             }
 

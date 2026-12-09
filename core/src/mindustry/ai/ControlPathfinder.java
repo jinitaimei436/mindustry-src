@@ -258,7 +258,7 @@ public class ControlPathfinder implements Runnable{
                         }
                     }
                     for(int i = 0; i < expiredUnits.size; i++){
-                        cp.unitRequests.remove(expiredUnits.items[i]);
+                        cp.unitRequests.remove(expiredUnits.get(i));
                     }
                     expiredUnits.clear();
                 }
@@ -266,7 +266,7 @@ public class ControlPathfinder implements Runnable{
                 if(cp.fieldList.size > 0){
                     expiredFields.clear();
                     for(int i = 0; i < cp.fieldList.size; i++){
-                        var field = cp.fieldList.items[i];
+                        var field = cp.fieldList.get(i);
                         //skipped N update -> drop it
                         if(field.lastUpdateId <= state.updateId - 30){
                             final long mapKey = field.mapKey;
@@ -275,7 +275,7 @@ public class ControlPathfinder implements Runnable{
                         }
                     }
                     for(int i = 0; i < expiredFields.size; i++){
-                        cp.fieldList.remove(expiredFields.items[i]);
+                        cp.fieldList.remove(expiredFields.get(i));
                     }
                     expiredFields.clear();
                 }

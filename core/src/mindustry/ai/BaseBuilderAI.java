@@ -302,7 +302,7 @@ public class BaseBuilderAI{
     private static Schematic copyIndependentSchematic(Schematic src){
         Seq<Stile> copiedTiles = new Seq<>(src.tiles.size);
         for(int i = 0; i < src.tiles.size; i++){
-            Stile tile = src.tiles.items[i];
+            Stile tile = src.tiles.get(i);
             copiedTiles.add(new Stile(tile.block, tile.x, tile.y, copyStileConfig(tile.config), tile.rotation));
         }
         return new Schematic(copiedTiles, new StringMap(), src.width, src.height);

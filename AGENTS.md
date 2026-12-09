@@ -54,6 +54,7 @@ BuildingComp.java 75K · ControlPathfinder.java 68K
 4. `Table` 没有 `pad(float)`，内边距用 `margin(...)`。
 5. 新增 import 必须确认该类在本仓库存在，别凭上游版本想象（曾漏 `world.Block`）。
 6. 兼容 minSdk 21，不用 API 24+ 的集合/数学便捷方法。
+7. **禁用**对未传 `Class<T>` 构造的 Arc `Seq<T>`（如 `new Seq<>()`、`new Seq<>(false)`）直接访问 `.items[i]`：底层数组为 `Object[]`，运行期必抛 `ClassCastException`，一律改用 `.get(i)`。
 
 ## 7. 不要碰
 
