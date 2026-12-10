@@ -35,6 +35,7 @@ public class Renderer implements ApplicationListener{
     public final OverlayRenderer overlays = new OverlayRenderer();
     public final LightRenderer lights = new LightRenderer();
     public final Pixelator pixelator = new Pixelator();
+    private final ParallelDrawCuller drawCuller = new ParallelDrawCuller();
     public PlanetRenderer planets;
 
     public @Nullable Bloom bloom;
@@ -444,7 +445,7 @@ public class Renderer implements ApplicationListener{
         Events.fire(Trigger.drawOver);
         blocks.drawBlocks();
 
-        Groups.draw.draw(Drawc::draw);
+        drawCuller.drawVisible(Groups.draw);
 
         if(settings.getBool("drawhitboxes")){
             DebugCollisionRenderer.draw();
