@@ -5,6 +5,7 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.ai.types.*;
 import mindustry.content.*;
+import mindustry.core.parallel.*;
 import mindustry.entities.units.*;
 import mindustry.game.*;
 import mindustry.game.EventType.*;
@@ -64,9 +65,31 @@ public final class TacticalAIControllerHub{
     private final TeamTacticalContext[] teamContexts = new TeamTacticalContext[MAX_TEAMS];
     private final Seq<TeamTacticalContext> createdContexts = new Seq<>(false, 4);
     private final Seq<TeamTacticalContext> activeContextsScratch = new Seq<>(false, 4);
+    private final Seq<TeamTacticalContext> scanContextsScratch = new Seq<>(false, 4);
     private int pathRoundRobinCursor = 0;
+    private int scanRoundRobinCursor = 0;
     private boolean eventsRegistered = false;
     private boolean wasActive = false;
+
+    // Render-Overlap async execution state (pre-allocated zero-GC task)
+    private TeamTacticalContext asyncScanCtx = null;
+    private TeamTacticalContext asyncPathCtx = null;
+    private boolean asyncTaskInFlight = false;
+    private boolean forceSyncPathNextTick = false;
+
+    private final Runnable asyncTacticalTask = new Runnable(){
+        @Override
+        public void run(){
+            TeamTacticalContext scanCtx = asyncScanCtx;
+            TeamTacticalContext pathCtx = asyncPathCtx;
+            if(scanCtx != null){
+                scanCtx.scanner.runAsyncRaster();
+            }
+            if(pathCtx != null){
+                pathCtx.pathSolver.runAsyncRequest();
+            }
+        }
+    };
 
     private TacticalAIControllerHub(){
     }
@@ -124,7 +147,7 @@ public final class TacticalAIControllerHub{
         ensureEventsRegistered();
 
         if(!isActiveForGame()){
-            if(wasActive){
+            if(wasActive || asyncTaskInFlight){
                 resetAll();
                 wasActive = false;
             }
@@ -132,8 +155,13 @@ public final class TacticalAIControllerHub{
         }
         wasActive = true;
 
+        // Commit any completed Render-Overlap background rasterization & A* path before advancing scanners/commanders
+        // (Logic.update() has already executed ParallelFrameScheduler.awaitOverlapWave()).
+        commitCompletedAsyncTasks();
+
         Seq<TeamData> activeTeams = state.teams.getActive();
         activeContextsScratch.clear();
+        scanContextsScratch.clear();
         for(int i = 0; i < activeTeams.size; i++){
             TeamData td = activeTeams.get(i);
             if(td == null || td.team == null) continue;
@@ -144,12 +172,47 @@ public final class TacticalAIControllerHub{
             if(ctx == null) continue;
             ctx.scanner.update();
             ctx.commander.update(Time.delta);
+            scanContextsScratch.add(ctx);
             if(ctx.grid.hasCommittedSnapshot()){
                 activeContextsScratch.add(ctx);
             }
         }
 
-        // Enforce global 1-A*-per-frame budget across all AI teams using each team's own grid & solver
+        // If parallel tactical AI is inactive (or previous frame's overlap submit failed),
+        // run the exact synchronous global 1-A*-per-frame round-robin budget on the main thread.
+        if(!shouldUseAsyncTacticalAI() || forceSyncPathNextTick){
+            forceSyncPathNextTick = false;
+            processOnePathSynchronously();
+        }
+    }
+
+    /**
+     * Called at the end of {@link mindustry.core.Logic#update()} inside the Render-Overlap window.
+     * Stages at most one pending scanner rasterization snapshot and one A* path request across all
+     * active AI teams and submits them as a single background overlap task.
+     */
+    public void dispatchRenderOverlapTasks(){
+        if(!isActiveForGame() || !shouldUseAsyncTacticalAI() || asyncTaskInFlight) return;
+        if(world == null || world.isInvalidMap()) return;
+
+        TeamTacticalContext stagedScan = null;
+        int scanCount = scanContextsScratch.size;
+        if(scanCount > 0){
+            if(scanRoundRobinCursor >= scanCount){
+                scanRoundRobinCursor = 0;
+            }
+            for(int attempt = 0; attempt < scanCount; attempt++){
+                int idx = (scanRoundRobinCursor + attempt) % scanCount;
+                TeamTacticalContext ctx = scanContextsScratch.get(idx);
+                if(ctx.scanner.wantsAsyncRaster() && ctx.scanner.prepareAsyncRasterSnapshot()){
+                    stagedScan = ctx;
+                    scanRoundRobinCursor = (idx + 1) % scanCount;
+                    break;
+                }
+            }
+        }
+
+        TeamTacticalContext stagedPath = null;
         int activeCount = activeContextsScratch.size;
         if(activeCount > 0){
             if(pathRoundRobinCursor >= activeCount){
@@ -158,11 +221,111 @@ public final class TacticalAIControllerHub{
             for(int attempt = 0; attempt < activeCount; attempt++){
                 int idx = (pathRoundRobinCursor + attempt) % activeCount;
                 TeamTacticalContext ctx = activeContextsScratch.get(idx);
-                if(ctx.pathSolver.processOneRequest(ctx.grid)){
+                if(ctx.grid.hasCommittedSnapshot()
+                    && ctx.grid.getTileWidth() == world.width()
+                    && ctx.grid.getTileHeight() == world.height()
+                    && ctx.pathSolver.prepareAsyncRequest(ctx.grid)){
+                    stagedPath = ctx;
                     pathRoundRobinCursor = (idx + 1) % activeCount;
                     break;
                 }
             }
+        }
+
+        if(stagedScan == null && stagedPath == null) return;
+
+        asyncScanCtx = stagedScan;
+        asyncPathCtx = stagedPath;
+        asyncTaskInFlight = true;
+
+        boolean submitted = ParallelFrameScheduler.submitOverlapTask(
+            ParallelConfigPolicy.SUBSYSTEM_TACTICAL_AI,
+            asyncTacticalTask
+        );
+        if(!submitted){
+            asyncTaskInFlight = false;
+            asyncScanCtx = null;
+            asyncPathCtx = null;
+            if(stagedScan != null){
+                stagedScan.scanner.abortAsyncRaster();
+            }
+            if(stagedPath != null){
+                stagedPath.pathSolver.abortAsyncAndRequeue();
+                forceSyncPathNextTick = true;
+            }
+        }
+    }
+
+    private static boolean shouldUseAsyncTacticalAI(){
+        return ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_TACTICAL_AI)
+            && ParallelFrameScheduler.getOverlapWorkerCount() > 0;
+    }
+
+    private void commitCompletedAsyncTasks(){
+        if(!asyncTaskInFlight) return;
+        TeamTacticalContext scanCtx = asyncScanCtx;
+        TeamTacticalContext pathCtx = asyncPathCtx;
+        asyncTaskInFlight = false;
+        asyncScanCtx = null;
+        asyncPathCtx = null;
+
+        if(scanCtx != null){
+            scanCtx.scanner.commitAsyncRaster();
+        }
+        if(pathCtx != null){
+            pathCtx.pathSolver.commitAsyncResult(pathCtx.grid);
+        }
+    }
+
+    private void processOnePathSynchronously(){
+        int activeCount = activeContextsScratch.size;
+        if(activeCount <= 0) return;
+
+        if(pathRoundRobinCursor >= activeCount){
+            pathRoundRobinCursor = 0;
+        }
+        for(int attempt = 0; attempt < activeCount; attempt++){
+            int idx = (pathRoundRobinCursor + attempt) % activeCount;
+            TeamTacticalContext ctx = activeContextsScratch.get(idx);
+            if(ctx.pathSolver.processOneRequest(ctx.grid)){
+                pathRoundRobinCursor = (idx + 1) % activeCount;
+                break;
+            }
+        }
+    }
+
+    private void onParallelDrain(){
+        TeamTacticalContext scanCtx = asyncScanCtx;
+        TeamTacticalContext pathCtx = asyncPathCtx;
+        asyncTaskInFlight = false;
+        asyncScanCtx = null;
+        asyncPathCtx = null;
+        forceSyncPathNextTick = false;
+
+        if(scanCtx != null){
+            scanCtx.scanner.abortAsyncRaster();
+        }
+        // Also abort any other AI teams waiting in ASYNC_PENDING so drain leaves zero async scanner state.
+        for(int i = 0; i < createdContexts.size; i++){
+            TeamTacticalContext ctx = createdContexts.get(i);
+            if(ctx != null && ctx != scanCtx){
+                ctx.scanner.abortAsyncRaster();
+            }
+        }
+        if(pathCtx != null){
+            pathCtx.pathSolver.abortAsyncAndRequeue();
+        }
+    }
+
+    /**
+     * Ensures no Render-Overlap worker is still reading {@code casualtyMemory} or
+     * {@code buildChurnHeat} when an event fires outside {@code Logic.update()} (e.g.
+     * {@code Control.update()} or {@code NetServer.update()}). Zero-cost during {@code Logic.update()}
+     * because {@code asyncTaskInFlight} is always false until the post-logic overlap wave.
+     */
+    private void awaitAsyncIfInFlight(){
+        if(asyncTaskInFlight){
+            ParallelFrameScheduler.awaitOverlapWave();
         }
     }
 
@@ -213,8 +376,17 @@ public final class TacticalAIControllerHub{
 
     /** Clears all per-team perception grids, scanners, commanders, and queued path requests. */
     public void resetAll(){
+        if(asyncTaskInFlight){
+            ParallelFrameScheduler.awaitOverlapWave();
+        }
+        asyncTaskInFlight = false;
+        asyncScanCtx = null;
+        asyncPathCtx = null;
+        forceSyncPathNextTick = false;
         activeContextsScratch.clear();
+        scanContextsScratch.clear();
         pathRoundRobinCursor = 0;
+        scanRoundRobinCursor = 0;
         for(int i = 0; i < createdContexts.size; i++){
             createdContexts.get(i).reset();
         }
@@ -237,6 +409,13 @@ public final class TacticalAIControllerHub{
         if(eventsRegistered) return;
         eventsRegistered = true;
 
+        ParallelFrameScheduler.registerDrainHook(new Runnable(){
+            @Override
+            public void run(){
+                onParallelDrain();
+            }
+        });
+
         Events.on(WorldLoadEvent.class, e -> resetAll());
         Events.on(ResetEvent.class, e -> resetAll());
         Events.on(UnitDestroyEvent.class, e -> {
@@ -249,6 +428,7 @@ public final class TacticalAIControllerHub{
             TeamTacticalContext ctx = getOrCreateContext(team);
             if(ctx == null || ctx.grid.getCellCount() <= 0) return;
 
+            awaitAsyncIfInFlight();
             float penalty = Math.max(12f, Math.min(250f, dead.maxHealth * 0.08f));
             ctx.grid.recordCasualty(dead.x, dead.y, penalty);
             ctx.commander.recordUnitDeathForensics(dead);
@@ -278,6 +458,9 @@ public final class TacticalAIControllerHub{
                 heat *= 1.35f;
             }
 
+            if(createdContexts.size > 0){
+                awaitAsyncIfInFlight();
+            }
             for(int i = 0; i < createdContexts.size; i++){
                 TeamTacticalContext ctx = createdContexts.get(i);
                 if(ctx.grid.getCellCount() > 0){

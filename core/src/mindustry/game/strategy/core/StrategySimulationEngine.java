@@ -37,8 +37,24 @@ public class StrategySimulationEngine{
         this.aiController = aiController;
     }
 
+    public StrategicAIController getAIController(){
+        return aiController;
+    }
+
+    public LogisticsPolicy getPolicy(){
+        return policy;
+    }
+
+    public PlanetNetworkSolver getSolver(){
+        return solver;
+    }
+
     public double getElapsedSeconds(){
         return elapsedSeconds;
+    }
+
+    public void setElapsedSeconds(double elapsedSeconds){
+        this.elapsedSeconds = elapsedSeconds;
     }
 
     public void putSector(SectorStrategyProfile profile){

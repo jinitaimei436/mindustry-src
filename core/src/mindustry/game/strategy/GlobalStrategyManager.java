@@ -3,6 +3,7 @@ package mindustry.game.strategy;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.core.*;
+import mindustry.core.parallel.*;
 import mindustry.game.*;
 import mindustry.game.coop.*;
 import mindustry.game.strategy.core.*;
@@ -23,6 +24,34 @@ import static mindustry.Vars.*;
  */
 public class GlobalStrategyManager{
     private final HashMap<String, StrategySimulationEngine> engines = new HashMap<>();
+    /** Per-planet isolated shadow-engine runners for Render-Overlap async 1-second network solving. */
+    private final HashMap<String, StrategyAsyncSolver> asyncSolvers = new HashMap<>();
+    /** Pending planet solves staged during Universe.update() and committed after awaitOverlapWave(). */
+    private final ArrayList<PendingPlanetSolve> pendingSolves = new ArrayList<>();
+    /** Reusable pool of PendingPlanetSolve records to avoid per-second allocations. */
+    private final ArrayList<PendingPlanetSolve> pendingSolvePool = new ArrayList<>();
+    /** Scratch list used during commit so pendingSolves is cleared before callbacks run. */
+    private final ArrayList<PendingPlanetSolve> commitScratch = new ArrayList<>();
+    /** Scratch list of abandoned sector IDs removed during mid-frame commit reconciliation. */
+    private final ArrayList<Integer> scratchRemovedSectorIds = new ArrayList<>();
+    /** Count of staged solves safely published to the Render-Overlap worker thread. */
+    private volatile int dispatchedSolveCount = 0;
+    private boolean asyncTaskInFlight = false;
+    private boolean committingAsyncSteps = false;
+    private boolean parallelHookRegistered = false;
+    /** Pre-allocated Render-Overlap worker task (zero per-second lambda allocations). */
+    private final Runnable asyncStrategyTask = new Runnable(){
+        @Override
+        public void run(){
+            int count = dispatchedSolveCount;
+            for(int i = 0; i < count; i++){
+                PendingPlanetSolve ps = pendingSolves.get(i);
+                if(ps != null && ps.solver != null){
+                    ps.solver.runAsyncStep();
+                }
+            }
+        }
+    };
     /**
      * Tracks the last integer item counts pushed by this manager into each background
      * sector's SectorInfo.items, keyed by planetName -> sectorId -> itemName -> intQty.
@@ -42,6 +71,47 @@ public class GlobalStrategyManager{
     private @Nullable ArrayList<Block> cachedLandingPadBlocks;
     private final LogisticsPolicy policy;
     private StrategicAIController aiController;
+
+    private static final class PendingPlanetSolve{
+        Planet planet;
+        StrategySimulationEngine engine;
+        StrategyAsyncSolver solver;
+        float dtSeconds;
+        boolean legacyPads;
+        boolean optInternals;
+        final ArrayList<Sector> baseSectors = new ArrayList<>();
+        /** Background sector item snapshots taken right before async staging to reconcile mid-frame UI spends. */
+        final HashMap<Integer, HashMap<String, Integer>> preStepSectorItems = new HashMap<>();
+        /** Pooled per-sector item maps to keep 1-second staging zero-GC in steady state. */
+        final HashMap<Integer, HashMap<String, Integer>> preStepItemMapPool = new HashMap<>();
+
+        HashMap<String, Integer> acquireSectorItemMap(int sectorId){
+            Integer key = Integer.valueOf(sectorId);
+            HashMap<String, Integer> map = preStepItemMapPool.get(key);
+            if(map == null){
+                map = new HashMap<>();
+                preStepItemMapPool.put(key, map);
+            }else{
+                map.clear();
+            }
+            preStepSectorItems.put(key, map);
+            return map;
+        }
+
+        void clear(){
+            planet = null;
+            engine = null;
+            solver = null;
+            dtSeconds = 0f;
+            legacyPads = false;
+            optInternals = false;
+            baseSectors.clear();
+            for(HashMap<String, Integer> map : preStepSectorItems.values()){
+                if(map != null) map.clear();
+            }
+            preStepSectorItems.clear();
+        }
+    }
 
     public GlobalStrategyManager(){
         this(new DefaultLogisticsPolicy());
@@ -80,6 +150,8 @@ public class GlobalStrategyManager{
 
     /** Persists ALL background sectors modified by real-time settlement (used on sector switch, save write, or exit). */
     public void flushDirtySectors(){
+        // Commit any staged or in-flight Render-Overlap strategy solve before serializing to disk.
+        commitCompletedAsyncSteps();
         if(dirtySectors.isEmpty()) return;
         for(Sector sector : dirtySectors){
             if(sector != null && sector.hasBase() && !sector.isBeingPlayed()){
@@ -118,6 +190,7 @@ public class GlobalStrategyManager{
     }
 
     public void setAIController(StrategicAIController controller){
+        commitCompletedAsyncSteps();
         this.aiController = controller;
         for(StrategySimulationEngine engine : engines.values()){
             engine.setAIController(controller);
@@ -134,19 +207,175 @@ public class GlobalStrategyManager{
         return engine;
     }
 
+    private StrategyAsyncSolver getAsyncSolver(Planet planet){
+        StrategyAsyncSolver solver = asyncSolvers.get(planet.name);
+        if(solver == null){
+            solver = new StrategyAsyncSolver();
+            asyncSolvers.put(planet.name, solver);
+        }
+        return solver;
+    }
+
+    private void ensureParallelHookRegistered(){
+        if(!parallelHookRegistered){
+            parallelHookRegistered = true;
+            ParallelFrameScheduler.registerDrainHook(new Runnable(){
+                @Override
+                public void run(){
+                    onParallelDrain();
+                }
+            });
+        }
+    }
+
+    private boolean shouldUseAsyncStrategy(){
+        return aiController == null
+            && ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_GLOBAL_STRATEGY)
+            && ParallelFrameScheduler.getOverlapWorkerCount() > 0;
+    }
+
+    private boolean hasPendingSolveFor(Planet planet){
+        for(int i = 0; i < pendingSolves.size(); i++){
+            PendingPlanetSolve ps = pendingSolves.get(i);
+            if(ps != null && ps.planet == planet){
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private PendingPlanetSolve acquirePendingSolve(){
+        int n = pendingSolvePool.size();
+        if(n > 0){
+            return pendingSolvePool.remove(n - 1);
+        }
+        return new PendingPlanetSolve();
+    }
+
+    private void recyclePendingSolve(PendingPlanetSolve ps){
+        if(ps == null) return;
+        ps.clear();
+        pendingSolvePool.add(ps);
+    }
+
+    /**
+     * Dispatches any staged 1-second strategy solves onto the Render-Overlap background worker
+     * immediately after {@code Logic.update()} finishes.
+     */
+    public void dispatchRenderOverlapTasks(){
+        if(pendingSolves.isEmpty() || asyncTaskInFlight) return;
+
+        if(!shouldUseAsyncStrategy()){
+            commitCompletedAsyncSteps();
+            return;
+        }
+
+        dispatchedSolveCount = pendingSolves.size();
+        asyncTaskInFlight = true;
+        boolean submitted = ParallelFrameScheduler.submitOverlapTask(
+            ParallelConfigPolicy.SUBSYSTEM_GLOBAL_STRATEGY,
+            asyncStrategyTask
+        );
+        if(!submitted){
+            asyncTaskInFlight = false;
+            dispatchedSolveCount = 0;
+            commitCompletedAsyncSteps();
+        }
+    }
+
+    /**
+     * Main-thread commit barrier called after {@code ParallelFrameScheduler.awaitOverlapWave()}
+     * (and before any full save/flush or lifecycle drain). Applies solved shadow-engine state back
+     * into the live engine, reconciles any mid-frame UI/research item spends, runs post-step
+     * cross-sector extensions, and pushes updated counts/rates to {@code SectorInfo}.
+     */
+    public void commitCompletedAsyncSteps(){
+        if(committingAsyncSteps || pendingSolves.isEmpty()) return;
+
+        if(asyncTaskInFlight){
+            ParallelFrameScheduler.awaitOverlapWave();
+            asyncTaskInFlight = false;
+            dispatchedSolveCount = 0;
+        }
+
+        committingAsyncSteps = true;
+        try{
+            commitScratch.clear();
+            for(int i = 0; i < pendingSolves.size(); i++){
+                commitScratch.add(pendingSolves.get(i));
+            }
+            pendingSolves.clear();
+
+            if(state == null || content == null || (net != null && net.isConnectedClient())){
+                return;
+            }
+
+            long nowMs = Time.millis();
+            boolean isHost = net != null && net.server();
+
+            for(int i = 0; i < commitScratch.size(); i++){
+                PendingPlanetSolve ps = commitScratch.get(i);
+                commitScratch.set(i, null);
+                if(ps == null) continue;
+                try{
+                    if(ps.planet != null && ps.engine != null && ps.solver != null){
+                        boolean committed = ps.solver.commitAsyncStep(ps.engine);
+                        if(committed){
+                            reconcileMidFrameSectorStates(ps.planet, ps.engine, nowMs, isHost);
+                            reconcileMidFrameExternalChanges(ps.planet, ps.engine, ps.preStepSectorItems, nowMs, isHost);
+                            Iterable<Sector> pushSectors = ps.optInternals ? ps.baseSectors : ps.planet.sectors;
+                            finishPostStepAndPush(
+                                ps.planet,
+                                ps.engine,
+                                ps.dtSeconds,
+                                nowMs,
+                                isHost,
+                                ps.legacyPads,
+                                pushSectors
+                            );
+                        }
+                    }
+                }finally{
+                    recyclePendingSolve(ps);
+                }
+            }
+        }finally{
+            // Guarantee any remaining staged solves (on early return or exception) are reset & recycled.
+            for(int i = 0; i < commitScratch.size(); i++){
+                PendingPlanetSolve remaining = commitScratch.get(i);
+                if(remaining != null){
+                    if(remaining.solver != null){
+                        remaining.solver.reset();
+                    }
+                    recyclePendingSolve(remaining);
+                }
+            }
+            commitScratch.clear();
+            committingAsyncSteps = false;
+        }
+    }
+
+    /** Lifecycle drain hook invoked after {@link ParallelFrameScheduler#drainAll()} awaits overlap workers. */
+    private void onParallelDrain(){
+        asyncTaskInFlight = false;
+        dispatchedSolveCount = 0;
+        commitCompletedAsyncSteps();
+    }
+
     /**
      * Advances real-time global logistics for the given planet by dtSeconds.
      * Typically called once per second from Universe.update().
      */
     public void update(Planet planet, float dtSeconds){
-        if(planet == null || dtSeconds <= 0f) return;
+        if(planet == null || Float.isNaN(dtSeconds) || Float.isInfinite(dtSeconds) || dtSeconds <= 0f) return;
+
+        ensureParallelHookRegistered();
+        if(asyncTaskInFlight || hasPendingSolveFor(planet)){
+            commitCompletedAsyncSteps();
+        }
 
         StrategySimulationEngine engine = getEngine(planet);
-        HashMap<Integer, HashMap<String, Integer>> planetLastSynced = lastSyncedStorage.get(planet.name);
-        if(planetLastSynced == null){
-            planetLastSynced = new HashMap<>();
-            lastSyncedStorage.put(planet.name, planetLastSynced);
-        }
+        HashMap<Integer, HashMap<String, Integer>> planetLastSynced = getPlanetLastSynced(planet.name);
         boolean legacyPads = planet.campaignRules.legacyLaunchPads;
         RemoteSectorBridge remoteBridge = MultiSectorCoordinator.get().strategyBridge;
         long nowMs = Time.millis();
@@ -277,8 +506,168 @@ public class GlobalStrategyManager{
             extensions.get(i).beforeStrategyStep(planet, engine, dtSeconds);
         }
 
-        // 3. Step the pure-Java event-driven simulation engine
+        // 3. Stage isolated shadow-engine solve for Render-Overlap when multicore strategy is enabled
+        if(shouldUseAsyncStrategy()){
+            StrategyAsyncSolver solver = getAsyncSolver(planet);
+            if(solver.prepareAsyncStep(engine, dtSeconds)){
+                PendingPlanetSolve ps = acquirePendingSolve();
+                ps.planet = planet;
+                ps.engine = engine;
+                ps.solver = solver;
+                ps.dtSeconds = dtSeconds;
+                ps.legacyPads = legacyPads;
+                ps.optInternals = optInternals;
+                if(optInternals){
+                    for(int i = 0; i < scratchBaseSectors.size(); i++){
+                        ps.baseSectors.add(scratchBaseSectors.get(i));
+                    }
+                }
+                capturePreStepSectorItems(ps, planet, optInternals ? ps.baseSectors : planet.sectors, remoteBridge, nowMs, isHost);
+                pendingSolves.add(ps);
+                return;
+            }
+        }
+
+        // 3b. Synchronous fallback path: step engine immediately on main thread
         engine.step(dtSeconds);
+
+        // 4 & 5. Post-step extensions + push solved inventory & rates back into SectorInfo
+        Iterable<Sector> pushSectors = optInternals ? scratchBaseSectors : planet.sectors;
+        finishPostStepAndPush(planet, engine, dtSeconds, nowMs, isHost, legacyPads, pushSectors);
+    }
+
+    private HashMap<Integer, HashMap<String, Integer>> getPlanetLastSynced(String planetName){
+        HashMap<Integer, HashMap<String, Integer>> planetLastSynced = lastSyncedStorage.get(planetName);
+        if(planetLastSynced == null){
+            planetLastSynced = new HashMap<>();
+            lastSyncedStorage.put(planetName, planetLastSynced);
+        }
+        return planetLastSynced;
+    }
+
+    private void capturePreStepSectorItems(
+        PendingPlanetSolve ps,
+        Planet planet,
+        Iterable<Sector> sectors,
+        RemoteSectorBridge remoteBridge,
+        long nowMs,
+        boolean isHost
+    ){
+        if(content == null) return;
+        for(Sector sector : sectors){
+            if(sector == null || !sector.hasBase() || sector.isBeingPlayed()) continue;
+            if(isHost && remoteBridge.isRemoteForegroundActive(planet.name, sector.id, nowMs)) continue;
+
+            HashMap<String, Integer> snapshot = ps.acquireSectorItemMap(sector.id);
+            for(Item item : content.items()){
+                int qty = sector.info.items.get(item);
+                if(qty != 0){
+                    snapshot.put(item.name, Integer.valueOf(qty));
+                }
+            }
+        }
+    }
+
+    /**
+     * Synchronizes live sector liveness/attack/foreground flags after async shadow commit and
+     * before Pass 4 extensions run, so any background sector abandoned or attacked during the
+     * previous frame's UI/Render window is immediately pruned or frozen.
+     */
+    private void reconcileMidFrameSectorStates(
+        Planet planet,
+        StrategySimulationEngine engine,
+        long nowMs,
+        boolean isHost
+    ){
+        if(planet == null || engine == null || engine.sectors.isEmpty()) return;
+        HashMap<Integer, HashMap<String, Integer>> planetLastSynced = getPlanetLastSynced(planet.name);
+        RemoteSectorBridge remoteBridge = MultiSectorCoordinator.get().strategyBridge;
+        scratchRemovedSectorIds.clear();
+
+        for(Map.Entry<Integer, SectorStrategyProfile> entry : engine.sectors.entrySet()){
+            Integer idObj = entry.getKey();
+            SectorStrategyProfile profile = entry.getValue();
+            if(idObj == null || profile == null) continue;
+            int sectorId = idObj.intValue();
+            if(sectorId < 0 || sectorId >= planet.sectors.size){
+                scratchRemovedSectorIds.add(idObj);
+                continue;
+            }
+            Sector sector = planet.sectors.get(sectorId);
+            if(sector == null || (!sector.hasBase() && !sector.hasEnemyBase())){
+                scratchRemovedSectorIds.add(idObj);
+                planetLastSynced.remove(idObj);
+                profile.hasBase = false;
+                profile.enemyBase = false;
+                if(sector != null){
+                    dirtySectors.remove(sector);
+                    if(sector.info != null && sector.info.strategyProfile != null){
+                        sector.info.strategyProfile.hasBase = false;
+                    }
+                }
+                continue;
+            }
+
+            boolean localForeground = sector.isBeingPlayed();
+            boolean remoteForeground = !localForeground && isHost && remoteBridge.isRemoteForegroundActive(planet.name, sector.id, nowMs);
+            profile.hasBase = sector.hasBase();
+            profile.enemyBase = sector.hasEnemyBase();
+            profile.underAttack = sector.isAttacked();
+            profile.foregroundActive = localForeground || remoteForeground;
+        }
+
+        for(int i = 0; i < scratchRemovedSectorIds.size(); i++){
+            engine.removeSector(scratchRemovedSectorIds.get(i).intValue());
+        }
+        scratchRemovedSectorIds.clear();
+    }
+
+    private void reconcileMidFrameExternalChanges(
+        Planet planet,
+        StrategySimulationEngine engine,
+        HashMap<Integer, HashMap<String, Integer>> preStepSectorItems,
+        long nowMs,
+        boolean isHost
+    ){
+        if(preStepSectorItems == null || preStepSectorItems.isEmpty() || content == null) return;
+        RemoteSectorBridge remoteBridge = MultiSectorCoordinator.get().strategyBridge;
+        for(Map.Entry<Integer, HashMap<String, Integer>> entry : preStepSectorItems.entrySet()){
+            Integer idObj = entry.getKey();
+            HashMap<String, Integer> preItems = entry.getValue();
+            if(idObj == null || preItems == null) continue;
+            int sectorId = idObj.intValue();
+            if(sectorId < 0 || sectorId >= planet.sectors.size) continue;
+
+            Sector sector = planet.sectors.get(sectorId);
+            if(sector == null || !sector.hasBase() || sector.isBeingPlayed()) continue;
+            if(isHost && remoteBridge.isRemoteForegroundActive(planet.name, sector.id, nowMs)) continue;
+
+            SectorStrategyProfile profile = engine.sectors.get(idObj);
+            if(profile == null) continue;
+
+            for(Item item : content.items()){
+                int currentInfoQty = sector.info.items.get(item);
+                Integer preObj = preItems.get(item.name);
+                int preQty = preObj != null ? preObj.intValue() : 0;
+                int midFrameDelta = currentInfoQty - preQty;
+                if(midFrameDelta != 0){
+                    profile.addStored(item.name, midFrameDelta);
+                }
+            }
+        }
+    }
+
+    private void finishPostStepAndPush(
+        Planet planet,
+        StrategySimulationEngine engine,
+        float dtSeconds,
+        long nowMs,
+        boolean isHost,
+        boolean legacyPads,
+        Iterable<Sector> pushSectors
+    ){
+        HashMap<Integer, HashMap<String, Integer>> planetLastSynced = getPlanetLastSynced(planet.name);
+        RemoteSectorBridge remoteBridge = MultiSectorCoordinator.get().strategyBridge;
 
         // 4. Post-step cross-sector extensions (background conveyor sender refill + power/freeze-aware transfer)
         for(int i = 0; i < extensions.size(); i++){
@@ -287,7 +676,6 @@ public class GlobalStrategyManager{
 
         // 5. Push solved inventory & rates back into Mindustry SectorInfo (and foreground core / detached guests)
         Sector foregroundSector = null;
-        Iterable<Sector> pushSectors = optInternals ? scratchBaseSectors : planet.sectors;
         for(Sector sector : pushSectors){
             if(!sector.hasBase()) continue;
 

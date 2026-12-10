@@ -15,6 +15,7 @@ import mindustry.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.audio.*;
 import mindustry.core.GameState.*;
+import mindustry.core.parallel.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.game.EventType.*;
@@ -127,6 +128,7 @@ public class NetClient implements ApplicationListener{
             MultiSectorCoordinator.get().reset();
             LogicOptimizer.onSessionReset();
             StateOptimizer.onSessionReset();
+            ParallelFrameScheduler.onSessionReset();
             if(quietReset) return;
 
             connecting = false;
@@ -152,6 +154,7 @@ public class NetClient implements ApplicationListener{
 
         net.handleClient(WorldStream.class, data -> {
             Log.info("Received world data: @", Strings.formatByteCount(data.stream.available()));
+            ParallelFrameScheduler.onSessionReset();
             NetworkIO.loadWorld(new InflaterInputStream(data.stream));
 
             finishConnecting();
@@ -741,6 +744,7 @@ public class NetClient implements ApplicationListener{
     }
 
     private void reset(){
+        ParallelFrameScheduler.drainAll();
         net.setClientLoaded(false);
         removed.clear();
         timeoutTime = 0f;
@@ -767,6 +771,7 @@ public class NetClient implements ApplicationListener{
         MultiSectorCoordinator.get().reset();
         LogicOptimizer.onSessionReset();
         StateOptimizer.onSessionReset();
+        ParallelFrameScheduler.onSessionReset();
     }
 
     /** Disconnects, causing no further changes or reset.*/
@@ -777,6 +782,7 @@ public class NetClient implements ApplicationListener{
         MultiSectorCoordinator.get().reset();
         LogicOptimizer.onSessionReset();
         StateOptimizer.onSessionReset();
+        ParallelFrameScheduler.onSessionReset();
     }
 
     /** When set, any disconnects will be ignored and no dialogs will be shown. */

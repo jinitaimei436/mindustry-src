@@ -9,6 +9,7 @@ import mindustry.ai.formation.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
 import mindustry.core.GameState.*;
+import mindustry.core.parallel.*;
 import mindustry.ctype.*;
 import mindustry.entities.*;
 import mindustry.game.EventType.*;
@@ -40,6 +41,9 @@ public class Logic implements ApplicationListener{
 
     public Logic(){
         FormationManager.get().init();
+        ParallelFrameScheduler.init();
+        ParallelWorldSnapshot.init();
+        ParallelTargetSolver.init();
         LogicOptimizer.init();
         StateOptimizer.init();
 
@@ -322,6 +326,7 @@ public class Logic implements ApplicationListener{
     }
 
     public void reset(){
+        ParallelFrameScheduler.drainAll();
         FormationManager.get().clear();
         Groups.clear();
         Time.clear();
@@ -480,7 +485,13 @@ public class Logic implements ApplicationListener{
     }
 
     @Override
+    public void pause(){
+        ParallelFrameScheduler.drainAll();
+    }
+
+    @Override
     public void dispose(){
+        ParallelFrameScheduler.shutdown();
         //save the settings before quitting
         if(netServer != null){
             netServer.admins.forceSave();
@@ -533,6 +544,12 @@ public class Logic implements ApplicationListener{
         PerfCounter.frame.begin();
 
         PerfCounter.stateUpdate.begin();
+
+        ParallelFrameScheduler.awaitOverlapWave();
+        ParallelTargetSolver.commitCompletedTasks();
+        if(universe != null){
+            universe.strategy.commitCompletedAsyncSteps();
+        }
 
         Events.fire(Trigger.update);
         universe.updateGlobal();
@@ -649,11 +666,45 @@ public class Logic implements ApplicationListener{
             if(runStateCheck){
                 checkGameState();
             }
+
+            if(state.isGame() && !state.isPaused() && !state.isEditor() && !world.isInvalidMap()){
+                dispatchRenderOverlapWave();
+            }
         }else if(netServer.isWaitingForPlayers() && runStateCheck){
             checkGameState();
         }
 
         PerfCounter.stateUpdate.end(PerfCounter.entityUpdate.latestValueNs());
+    }
+
+    /** Captures an on-demand SoA world snapshot and dispatches active Render-Overlap background tasks. */
+    private void dispatchRenderOverlapWave(){
+        boolean needUnits = LogicOptimizer.wantsAsyncUnitRebuild();
+        boolean needBuildings = LogicOptimizer.wantsAsyncBuildingRebuild();
+        boolean needTargets = ParallelTargetSolver.wantsSnapshot();
+        if(needUnits || needBuildings || needTargets){
+            ParallelWorldSnapshot snapHolder = ParallelWorldSnapshot.get();
+            ParallelWorldSnapshotData snapshot = snapHolder.capture(
+                needUnits || needTargets,
+                needBuildings || needTargets,
+                needTargets,
+                needTargets
+            );
+            if(needUnits || needBuildings){
+                LogicOptimizer.submitAsyncRebuild(snapshot);
+            }
+            if(needTargets){
+                ParallelTargetSolver.dispatchRenderOverlapTasks(snapHolder);
+            }
+        }
+
+        if(!net.client()){
+            mindustry.ai.tactical.TacticalAIControllerHub.get().dispatchRenderOverlapTasks();
+        }
+
+        if(universe != null && (net == null || !net.isConnectedClient())){
+            universe.strategy.dispatchRenderOverlapTasks();
+        }
     }
 
     /** @return whether the wave timer is paused due to enemies */

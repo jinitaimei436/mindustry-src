@@ -191,19 +191,57 @@ public class TacticalFieldGrid{
         }
     }
 
+    /**
+     * Re-zeroes only the dynamic back-buffer layers (threat, mobile threat, target value,
+     * bait suspicion, AOE hazard, and optionally friendly defense) while preserving
+     * {@code backCellFlags} and {@code backBreachCost} already populated during the terrain phase.
+     */
+    public void resetBackDynamicLayers(boolean preserveFriendlyDefense){
+        if(cellCount <= 0) return;
+        Arrays.fill(backGroundThreat, 0, cellCount, 0f);
+        Arrays.fill(backAirThreat, 0, cellCount, 0f);
+        Arrays.fill(backMobileHostileThreat, 0, cellCount, 0f);
+        Arrays.fill(backTargetValue, 0, cellCount, 0f);
+        Arrays.fill(backBaitSuspicion, 0, cellCount, 0f);
+        Arrays.fill(backAoeHazard, 0, cellCount, TacticalDomain.AOE_NONE);
+
+        if(preserveFriendlyDefense && hasCommittedSnapshot){
+            System.arraycopy(frontFriendlyDefense, 0, backFriendlyDefense, 0, cellCount);
+        }else{
+            Arrays.fill(backFriendlyDefense, 0, cellCount, 0f);
+        }
+    }
+
     /** Swaps front and back buffers in O(1) after computing M4 bait/pocket suspicion scores. */
     public void commitBackBuffer(){
-        computeBackBaitSuspicion();
+        prepareBackBaitSuspicion(true);
         swapBuffers();
     }
 
     /** Computes M4 bait suspicion and swaps buffers, optionally reusing previous bait scores on alternating cycles. */
     public void commitBackBuffer(boolean recomputeBait){
+        prepareBackBaitSuspicion(recomputeBait);
+        swapBuffers();
+    }
+
+    /**
+     * Populates {@code backBaitSuspicion} without swapping front/back buffers.
+     * Safe to invoke from a Render-Overlap worker thread when no concurrent resize/clear occurs.
+     */
+    public void prepareBackBaitSuspicion(boolean recomputeBait){
+        if(cellCount <= 0) return;
         if(recomputeBait || !hasCommittedSnapshot){
             computeBackBaitSuspicion();
         }else{
             System.arraycopy(frontBaitSuspicion, 0, backBaitSuspicion, 0, cellCount);
         }
+    }
+
+    /**
+     * Main-thread O(1) commit for a back buffer already finalized by {@link #prepareBackBaitSuspicion(boolean)}.
+     */
+    public void commitPreparedBackBuffer(){
+        if(cellCount <= 0) return;
         swapBuffers();
     }
 

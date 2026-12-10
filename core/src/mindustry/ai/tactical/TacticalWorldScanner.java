@@ -3,6 +3,7 @@ package mindustry.ai.tactical;
 import arc.struct.*;
 import mindustry.ai.types.*;
 import mindustry.content.*;
+import mindustry.core.parallel.*;
 import mindustry.entities.bullet.*;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
@@ -50,11 +51,15 @@ public class TacticalWorldScanner{
         BUILDINGS,
         OWN_DEFENSE,
         UNITS,
-        COMMIT
+        COMMIT,
+        ASYNC_PENDING,
+        ASYNC_IN_FLIGHT
     }
 
     private final Team aiTeam;
     private final TacticalFieldGrid grid;
+    private final TacticalAsyncScanSnapshot asyncSnapshot = new TacticalAsyncScanSnapshot();
+    private volatile boolean asyncRasterDone = false;
 
     private ScanPhase phase = ScanPhase.IDLE;
     private int framesUntilNextScan = 0;
@@ -90,6 +95,8 @@ public class TacticalWorldScanner{
         scanCycleCounter = 0;
         refreshOwnDefenseThisCycle = true;
         initialTerrainScanned = false;
+        asyncRasterDone = false;
+        asyncSnapshot.reset();
         dirtyCellQueue.clear();
         if(dirtyCellFlags.length > 0){
             java.util.Arrays.fill(dirtyCellFlags, (byte)0);
@@ -145,6 +152,7 @@ public class TacticalWorldScanner{
             phase = ScanPhase.IDLE;
             framesUntilNextScan = 0;
             initialTerrainScanned = false;
+            asyncRasterDone = false;
             dirtyCellQueue.clear();
             ensureDirtyBufferCapacity(grid.getCellCount());
             java.util.Arrays.fill(dirtyCellFlags, 0, grid.getCellCount(), (byte)0);
@@ -180,6 +188,153 @@ public class TacticalWorldScanner{
             case COMMIT:
                 stepCommitAndDecay();
                 break;
+
+            case ASYNC_PENDING:
+                if(!isAsyncRasterAllowed()){
+                    phase = ScanPhase.BUILDINGS;
+                    stepBuildingsSlice();
+                }
+                break;
+
+            case ASYNC_IN_FLIGHT:
+                ParallelFrameScheduler.awaitOverlapWave();
+                commitAsyncRaster();
+                break;
+        }
+    }
+
+    private static boolean isAsyncRasterAllowed(){
+        return ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_TACTICAL_AI)
+            && ParallelFrameScheduler.getOverlapWorkerCount() > 0;
+    }
+
+    /** Returns true when terrain is ready and dynamic threat/value rasterization awaits Render-Overlap dispatch. */
+    public boolean wantsAsyncRaster(){
+        return phase == ScanPhase.ASYNC_PENDING
+            && grid.getCellCount() > 0
+            && world != null
+            && grid.getTileWidth() == world.width()
+            && grid.getTileHeight() == world.height();
+    }
+
+    /**
+     * Main-thread Render-Overlap snapshot capture: copies hostile turrets, high-value targets,
+     * own defense turrets, and living combat units into flat primitive SoA arrays.
+     */
+    public boolean prepareAsyncRasterSnapshot(){
+        if(!wantsAsyncRaster()) return false;
+
+        boolean recomputeBait = (scanCycleCounter & 1) == 1;
+        asyncSnapshot.beginCapture(recomputeBait);
+
+        for(int li = 0; li < hostileBuildingLists.size; li++){
+            Seq<Building> buildings = hostileBuildingLists.get(li);
+            if(buildings == null) continue;
+            for(int bi = 0, bn = buildings.size; bi < bn; bi++){
+                Building b = buildings.get(bi);
+                if(b == null || !b.isValid() || b.team == aiTeam || b.team == Team.derelict){
+                    continue;
+                }
+                captureBuildingThreat(b);
+                float value = evaluateBuildingTargetValue(b);
+                if(value > 0f){
+                    asyncSnapshot.addTargetValue(b.x, b.y, value);
+                }
+            }
+        }
+
+        if(refreshOwnDefenseThisCycle){
+            for(int li = 0; li < ownDefenseLists.size; li++){
+                Seq<Building> buildings = ownDefenseLists.get(li);
+                if(buildings == null) continue;
+                for(int bi = 0, bn = buildings.size; bi < bn; bi++){
+                    Building b = buildings.get(bi);
+                    if(b == null || !b.isValid() || b.team != aiTeam) continue;
+                    captureFriendlyDefense(b);
+                }
+            }
+        }
+
+        if(Groups.unit != null){
+            for(int i = 0, n = Groups.unit.size(); i < n; i++){
+                Unit u = Groups.unit.index(i);
+                if(u == null || u.dead || u.team == null || u.team == aiTeam || u.team == Team.derelict) continue;
+                if(u.controller() instanceof MissileAI) continue;
+
+                if(u.type != null && u.type.hasWeapons() && u.type.canAttack){
+                    float dps = Math.min(1200f, TacticalUnitProfile.getCachedEstimatedDps(u.type));
+                    if(dps > 0.5f){
+                        float range = Math.max(48f, u.range());
+                        float gDps = u.type.targetGround ? dps : 0f;
+                        float aDps = u.type.targetAir ? dps : 0f;
+                        asyncSnapshot.addMobileThreat(u.x, u.y, range, gDps, aDps);
+                    }
+                }
+
+                int tier = u.type != null ? TacticalUnitProfile.getCachedUnitTier(u.type) : 0;
+                float val = TacticalFieldGrid.unitTierTargetValue(tier);
+                if(val <= 0f){
+                    val = 10f;
+                }
+                asyncSnapshot.addTargetValue(u.x, u.y, val);
+            }
+        }
+
+        asyncRasterDone = false;
+        phase = ScanPhase.ASYNC_IN_FLIGHT;
+        return true;
+    }
+
+    /** Background overlap-worker rasterization step (pure Java; touches ONLY grid back buffers). */
+    public void runAsyncRaster(){
+        asyncRasterDone = asyncSnapshot.rasterizeIntoBackBuffer(grid);
+    }
+
+    /** Main-thread O(1) commit after {@code awaitOverlapWave()}, with seamless sync fallback on failure. */
+    public void commitAsyncRaster(){
+        if(phase != ScanPhase.ASYNC_IN_FLIGHT) return;
+
+        boolean ok = asyncRasterDone;
+        asyncRasterDone = false;
+
+        if(ok){
+            grid.commitPreparedBackBuffer();
+            grid.decayCasualties(CASUALTY_DECAY_PER_CYCLE);
+            grid.decayFriendlyDamage(FRIENDLY_DAMAGE_DECAY_PER_CYCLE);
+            grid.decayBuildChurn(BUILD_CHURN_DECAY_PER_CYCLE);
+
+            hostileBuildingLists.clear();
+            ownDefenseLists.clear();
+            framesUntilNextScan = SCAN_INTERVAL_FRAMES;
+            phase = ScanPhase.IDLE;
+        }else{
+            // Worker aborted or threw: re-zero dynamic back layers while keeping freshly scanned terrain
+            // and fall back cleanly to synchronous sliced scanning.
+            grid.resetBackDynamicLayers(!refreshOwnDefenseThisCycle);
+            hostileListIdx = 0;
+            buildingCursor = 0;
+            ownListIdx = 0;
+            ownBuildingCursor = 0;
+            phase = ScanPhase.BUILDINGS;
+        }
+    }
+
+    /** Called on non-destructive drains (pause / autosave / mode switch) after overlap workers stop. */
+    public void abortAsyncRaster(){
+        asyncRasterDone = false;
+        if(phase == ScanPhase.ASYNC_IN_FLIGHT){
+            grid.resetBackDynamicLayers(!refreshOwnDefenseThisCycle);
+            hostileListIdx = 0;
+            buildingCursor = 0;
+            ownListIdx = 0;
+            ownBuildingCursor = 0;
+            phase = ScanPhase.BUILDINGS;
+        }else if(phase == ScanPhase.ASYNC_PENDING){
+            hostileListIdx = 0;
+            buildingCursor = 0;
+            ownListIdx = 0;
+            ownBuildingCursor = 0;
+            phase = ScanPhase.BUILDINGS;
         }
     }
 
@@ -276,7 +431,7 @@ public class TacticalWorldScanner{
                 processed++;
             }
             if(dirtyCellQueue.size == 0){
-                phase = ScanPhase.BUILDINGS;
+                phase = isAsyncRasterAllowed() ? ScanPhase.ASYNC_PENDING : ScanPhase.BUILDINGS;
             }
             return;
         }
@@ -291,7 +446,7 @@ public class TacticalWorldScanner{
         terrainRowCursor = endRow;
         if(terrainRowCursor >= gh){
             initialTerrainScanned = true;
-            phase = ScanPhase.BUILDINGS;
+            phase = isAsyncRasterAllowed() ? ScanPhase.ASYNC_PENDING : ScanPhase.BUILDINGS;
         }
     }
 
@@ -541,6 +696,61 @@ public class TacticalWorldScanner{
             float gDps = tbt.targetGround ? dps : 0f;
             float aDps = tbt.targetAir ? dps : 0f;
             grid.stampBackThreatCircle(tbb.x, tbb.y, range, gDps, aDps, false, false);
+        }
+    }
+
+    private void captureBuildingThreat(Building b){
+        if(b instanceof Turret.TurretBuild){
+            Turret.TurretBuild tb = (Turret.TurretBuild)b;
+            if(!(tb.block instanceof Turret)) return;
+            if(!tb.hasAmmo() || tb.efficiency <= 0.01f) return;
+
+            Turret turret = (Turret)tb.block;
+            float dps = tb.estimateDps();
+            if(dps <= 0.01f) return;
+
+            float range = tb.range();
+            BulletType ammo = tb.peekAmmo();
+            boolean isAoe = ammo != null && ammo.splashDamageRadius > TacticalFieldGrid.AOE_SPLASH_RADIUS_THRESHOLD;
+
+            float gDps = turret.targetGround ? dps : 0f;
+            float aDps = turret.targetAir ? dps : 0f;
+            asyncSnapshot.addThreat(
+                tb.x, tb.y, range,
+                gDps, aDps,
+                isAoe && turret.targetGround,
+                isAoe && turret.targetAir
+            );
+        }else if(b instanceof TractorBeamTurret.TractorBeamBuild){
+            TractorBeamTurret.TractorBeamBuild tbb = (TractorBeamTurret.TractorBeamBuild)b;
+            if(!(tbb.block instanceof TractorBeamTurret)) return;
+            if(tbb.efficiency <= 0.02f) return;
+
+            TractorBeamTurret tbt = (TractorBeamTurret)tbb.block;
+            float dps = Math.max(15f, tbt.damage * 60f * tbb.efficiency);
+            float range = tbb.range();
+
+            float gDps = tbt.targetGround ? dps : 0f;
+            float aDps = tbt.targetAir ? dps : 0f;
+            asyncSnapshot.addThreat(tbb.x, tbb.y, range, gDps, aDps, false, false);
+        }
+    }
+
+    private void captureFriendlyDefense(Building b){
+        if(b instanceof Turret.TurretBuild){
+            Turret.TurretBuild tb = (Turret.TurretBuild)b;
+            if(!(tb.block instanceof Turret)) return;
+            if(!tb.hasAmmo() || tb.efficiency <= 0.01f) return;
+            float dps = tb.estimateDps();
+            if(dps <= 0.01f) return;
+            asyncSnapshot.addFriendlyDefense(tb.x, tb.y, tb.range(), dps);
+        }else if(b instanceof TractorBeamTurret.TractorBeamBuild){
+            TractorBeamTurret.TractorBeamBuild tbb = (TractorBeamTurret.TractorBeamBuild)b;
+            if(!(tbb.block instanceof TractorBeamTurret)) return;
+            if(tbb.efficiency <= 0.02f) return;
+            TractorBeamTurret tbt = (TractorBeamTurret)tbb.block;
+            float dps = Math.max(15f, tbt.damage * 60f * tbb.efficiency);
+            asyncSnapshot.addFriendlyDefense(tbb.x, tbb.y, tbb.range(), dps);
         }
     }
 

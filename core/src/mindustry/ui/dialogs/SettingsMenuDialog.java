@@ -19,6 +19,7 @@ import mindustry.ai.tactical.*;
 import mindustry.content.*;
 import mindustry.content.TechTree.*;
 import mindustry.core.*;
+import mindustry.core.parallel.*;
 import mindustry.ctype.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
@@ -413,6 +414,26 @@ public class SettingsMenuDialog extends BaseDialog{
         );
         settings.defaults(StateOptimizer.SETTING_MODE, StateOptimizationPolicy.MODE_OFF);
         game.pref(stateOptSetting);
+
+        SettingsTable.SliderSetting parallelOptSetting = new SettingsTable.SliderSetting(
+            ParallelFrameScheduler.SETTING_MODE,
+            ParallelConfigPolicy.MODE_OFF,
+            ParallelConfigPolicy.MODE_OFF,
+            ParallelConfigPolicy.MODE_AGGRESSIVE,
+            1,
+            mode -> ParallelFrameScheduler.modeLabel(mode),
+            mode -> ParallelFrameScheduler.setMode(mode)
+        );
+        parallelOptSetting.title = bundle.get(
+            "setting." + ParallelFrameScheduler.SETTING_MODE + ".name",
+            "多核并行加速"
+        );
+        parallelOptSetting.description = bundle.get(
+            "setting." + ParallelFrameScheduler.SETTING_MODE + ".description",
+            "关闭（原版）：保持原版单核执行，不创建额外帧工作线程（默认）。\n标准（平衡）：启用专用帧工作池（移动端优先压满大中核、避开小核尾延迟），在不改变联机确定性的前提下分担高开销只读与异步任务。\n性能（高核）：在多核设备上提升后台并发度并启用进阶纯计算并行项。\n本开关按本机核心数本地独立生效，单人/联机均可自由开关；若任一子模块后台连续异常 3 次将自动熔断回退单核。"
+        );
+        settings.defaults(ParallelFrameScheduler.SETTING_MODE, ParallelConfigPolicy.MODE_OFF);
+        game.pref(parallelOptSetting);
 
         game.sliderPref("saveinterval", 60, 10, 5 * 120, 10, i -> Core.bundle.format("setting.seconds", i));
 

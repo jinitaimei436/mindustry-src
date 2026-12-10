@@ -111,6 +111,14 @@ public class TacticalPathSolver{
     private PathRequest[] queue = new PathRequest[64];
     private int queueCount = 0;
 
+    // Render-Overlap async single-slot staging (zero GC; worker writes ONLY to asyncStagingResult)
+    private final PathRequest activeAsyncReq = new PathRequest();
+    private final TacticalPathResult asyncStagingResult = new TacticalPathResult();
+    private TacticalFieldGrid activeAsyncGrid = null;
+    private boolean asyncInFlight = false;
+    private boolean asyncCanceled = false;
+    private volatile boolean asyncCompleted = false;
+
     public TacticalPathSolver(){
         for(int i = 0; i < queue.length; i++){
             queue[i] = new PathRequest();
@@ -178,6 +186,12 @@ public class TacticalPathSolver{
         PathCallback callback
     ){
         if(domain == null || targetResult == null) return;
+
+        // If an older async solve for this same squadId is currently in-flight, supersede it
+        // so the stale callback cannot overwrite this newer request or clear pathQueued prematurely.
+        if(asyncInFlight && activeAsyncReq.squadId == squadId){
+            asyncCanceled = true;
+        }
 
         // Deduplicate by squadId: update existing pending slot in place
         for(int i = 0; i < queueCount; i++){
@@ -279,8 +293,193 @@ public class TacticalPathSolver{
         return true;
     }
 
-    /** Removes a queued request for the given squadId, if present. */
+    /**
+     * Main-thread Render-Overlap stage step: pops the head queued request into an isolated
+     * async slot without touching the squad's live {@link TacticalPathResult}.
+     *
+     * @return {@code true} if a request was staged for background execution.
+     */
+    public boolean prepareAsyncRequest(TacticalFieldGrid grid){
+        if(asyncInFlight || queueCount <= 0 || grid == null || grid.getCellCount() <= 0) return false;
+
+        PathRequest head = queue[0];
+        for(int i = 1; i < queueCount; i++){
+            queue[i - 1] = queue[i];
+        }
+        queueCount--;
+        queue[queueCount] = head;
+
+        fillRequest(
+            activeAsyncReq,
+            head.squadId,
+            head.domain,
+            head.startX,
+            head.startY,
+            head.goalX,
+            head.goalY,
+            head.threatWeight,
+            head.casualtyWeight,
+            head.breachWeight,
+            head.baitWeight,
+            head.maxExpandedNodes,
+            head.targetResult,
+            head.callback
+        );
+        head.targetResult = null;
+        head.callback = null;
+
+        activeAsyncGrid = grid;
+        asyncCanceled = false;
+        asyncCompleted = false;
+        asyncInFlight = true;
+        return true;
+    }
+
+    /**
+     * Worker-thread Render-Overlap solve step: reads {@code activeAsyncGrid}'s front snapshot
+     * and writes ONLY to {@code asyncStagingResult} and private A* scratch arrays.
+     */
+    public void runAsyncRequest(){
+        if(!asyncInFlight || activeAsyncGrid == null) return;
+        findPath(
+            activeAsyncGrid,
+            activeAsyncReq.domain,
+            activeAsyncReq.startX,
+            activeAsyncReq.startY,
+            activeAsyncReq.goalX,
+            activeAsyncReq.goalY,
+            activeAsyncReq.threatWeight,
+            activeAsyncReq.casualtyWeight,
+            activeAsyncReq.breachWeight,
+            activeAsyncReq.baitWeight,
+            activeAsyncReq.maxExpandedNodes,
+            asyncStagingResult
+        );
+        asyncCompleted = true;
+    }
+
+    /**
+     * Main-thread commit step called strictly after {@code awaitOverlapWave()}.
+     * Copies {@code asyncStagingResult} into the squad's target buffer and invokes its callback.
+     * If the background worker threw before completing (and request was not canceled), runs
+     * synchronous fallback on {@code fallbackGrid} so the squad is never left stuck with {@code pathQueued=true}.
+     */
+    public boolean commitAsyncResult(TacticalFieldGrid fallbackGrid){
+        if(!asyncInFlight) return false;
+
+        boolean completed = asyncCompleted;
+        boolean canceled = asyncCanceled;
+        int sid = activeAsyncReq.squadId;
+        TacticalPathResult target = activeAsyncReq.targetResult;
+        PathCallback cb = activeAsyncReq.callback;
+        TacticalDomain dom = activeAsyncReq.domain;
+        float sx = activeAsyncReq.startX;
+        float sy = activeAsyncReq.startY;
+        float gx = activeAsyncReq.goalX;
+        float gy = activeAsyncReq.goalY;
+        float tw = activeAsyncReq.threatWeight;
+        float cw = activeAsyncReq.casualtyWeight;
+        float bw = activeAsyncReq.breachWeight;
+        float baitW = activeAsyncReq.baitWeight;
+        int maxNodes = activeAsyncReq.maxExpandedNodes;
+
+        activeAsyncReq.targetResult = null;
+        activeAsyncReq.callback = null;
+        activeAsyncGrid = null;
+        asyncInFlight = false;
+        asyncCanceled = false;
+        asyncCompleted = false;
+
+        if(canceled || target == null){
+            return false;
+        }
+
+        if(completed){
+            target.copyFrom(asyncStagingResult);
+        }else if(fallbackGrid != null && fallbackGrid.getCellCount() > 0){
+            findPath(fallbackGrid, dom, sx, sy, gx, gy, tw, cw, bw, baitW, maxNodes, target);
+        }else{
+            target.reset();
+        }
+
+        if(cb != null){
+            cb.onPathComputed(sid, target);
+        }
+        return true;
+    }
+
+    /**
+     * Called on main thread during non-destructive drains (e.g. pause / autosave / mode switch)
+     * after overlap workers have stopped. Re-inserts any uncanceled in-flight request at the
+     * head of the FIFO queue so no squad ever loses its pending callback.
+     */
+    public void abortAsyncAndRequeue(){
+        if(!asyncInFlight) return;
+        boolean keep = !asyncCanceled && activeAsyncReq.targetResult != null && activeAsyncReq.domain != null;
+
+        int sid = activeAsyncReq.squadId;
+        TacticalDomain dom = activeAsyncReq.domain;
+        float sx = activeAsyncReq.startX;
+        float sy = activeAsyncReq.startY;
+        float gx = activeAsyncReq.goalX;
+        float gy = activeAsyncReq.goalY;
+        float tw = activeAsyncReq.threatWeight;
+        float cw = activeAsyncReq.casualtyWeight;
+        float bw = activeAsyncReq.breachWeight;
+        float baitW = activeAsyncReq.baitWeight;
+        int maxNodes = activeAsyncReq.maxExpandedNodes;
+        TacticalPathResult target = activeAsyncReq.targetResult;
+        PathCallback cb = activeAsyncReq.callback;
+
+        activeAsyncReq.targetResult = null;
+        activeAsyncReq.callback = null;
+        activeAsyncGrid = null;
+        asyncInFlight = false;
+        asyncCanceled = false;
+        asyncCompleted = false;
+
+        if(!keep) return;
+
+        // If a newer request for the same squadId was already enqueued, let the newer one win.
+        for(int i = 0; i < queueCount; i++){
+            if(queue[i].squadId == sid){
+                return;
+            }
+        }
+
+        if(queueCount >= queue.length){
+            int oldLen = queue.length;
+            PathRequest[] grown = new PathRequest[oldLen * 2];
+            System.arraycopy(queue, 0, grown, 0, oldLen);
+            for(int i = oldLen; i < grown.length; i++){
+                grown[i] = new PathRequest();
+            }
+            queue = grown;
+        }
+
+        // Recycle tail slot and shift right so requeued request stays at FIFO head (index 0).
+        PathRequest slot = queue[queueCount];
+        for(int i = queueCount; i > 0; i--){
+            queue[i] = queue[i - 1];
+        }
+        queue[0] = slot;
+        fillRequest(slot, sid, dom, sx, sy, gx, gy, tw, cw, bw, baitW, maxNodes, target, cb);
+        queueCount++;
+    }
+
+    public boolean hasPendingRequest(){
+        return queueCount > 0;
+    }
+
+    public boolean isAsyncInFlight(){
+        return asyncInFlight;
+    }
+
+    /** Removes a queued request for the given squadId, or marks an in-flight async request canceled. */
     public void cancelRequest(int squadId){
+        if(asyncInFlight && activeAsyncReq.squadId == squadId){
+            asyncCanceled = true;
+        }
         for(int i = 0; i < queueCount; i++){
             if(queue[i].squadId == squadId){
                 PathRequest removed = queue[i];
@@ -306,6 +505,12 @@ public class TacticalPathSolver{
             queue[i].callback = null;
         }
         queueCount = 0;
+        activeAsyncReq.targetResult = null;
+        activeAsyncReq.callback = null;
+        activeAsyncGrid = null;
+        asyncInFlight = false;
+        asyncCanceled = false;
+        asyncCompleted = false;
     }
 
     /** Synchronous weighted A* search with default node budget. */
