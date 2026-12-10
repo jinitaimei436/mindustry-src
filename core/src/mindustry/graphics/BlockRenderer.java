@@ -11,6 +11,7 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.content.*;
+import mindustry.core.parallel.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
@@ -78,12 +79,76 @@ public class BlockRenderer{
     private ObjectIntMap<Block> blockDrawSprites = new ObjectIntMap<>();
     private ObjectIntMap<Block> blockDrawTotal = new ObjectIntMap<>();
 
+    // Phase 7: pre-allocated disjoint buffers for 4-quadtree parallel culling (zero steady-state GC)
+    private final Seq<Tile> parallelFloorOverlayLightBuf = new Seq<>(false, 256, Tile.class);
+    private final Seq<Tile> parallelBlockLightBuf = new Seq<>(false, 256, Tile.class);
+    private IntSet parallelProcLights = new IntSet(256);
+    private final Rect parallelCullBoundsRect = new Rect();
+    private final int[] parallelLaneTasks = new int[ParallelBlockCullPlanner.MAX_LANES];
+    private float parallelCullMinX, parallelCullMinY, parallelCullMaxX, parallelCullMaxY;
+    private Team parallelCullPlayerTeam;
+    private Rect parallelCullBounds;
+    private boolean parallelCullUsedFallback;
+
+    private final ParallelExecutorEngine.IntSliceTask parallelCullSliceTask = new ParallelExecutorEngine.IntSliceTask(){
+        @Override
+        public void run(int workerIndex, int startInclusive, int endExclusive){
+            float minX = parallelCullMinX;
+            float minY = parallelCullMinY;
+            float maxX = parallelCullMaxX;
+            float maxY = parallelCullMaxY;
+            for(int lane = startInclusive; lane < endExclusive; lane++){
+                int mask = parallelLaneTasks[lane];
+                if((mask & ParallelBlockCullPlanner.TASK_BLOCK_TREE) != 0){
+                    cullBlockTreeMainThread(parallelCullBounds, parallelCullPlayerTeam);
+                }
+                if((mask & ParallelBlockCullPlanner.TASK_FLOOR_OVERLAY_TREES) != 0){
+                    cullFloorTreeReadOnly(floorTree, minX, minY, maxX, maxY, parallelFloorOverlayLightBuf);
+                    cullOverlayTreeReadOnly(overlayTree, minX, minY, maxX, maxY, parallelFloorOverlayLightBuf);
+                }
+                if((mask & ParallelBlockCullPlanner.TASK_BLOCK_LIGHT_TREE) != 0){
+                    cullBlockLightTreeReadOnly(blockLightTree, minX, minY, maxX, maxY, parallelProcLights, parallelBlockLightBuf);
+                }
+            }
+        }
+    };
+
+    private final Runnable parallelCullFallbackTask = new Runnable(){
+        @Override
+        public void run(){
+            parallelCullUsedFallback = true;
+            Rect bounds = parallelCullBounds;
+            Team pteam = parallelCullPlayerTeam;
+            chunksToDraw.clear();
+            chunksToDrawSet.clear();
+            tileview.clear();
+            tileExtraCachedView.clear();
+            tileWithConsumerView.clear();
+            lightview.clear();
+            procLinks.clear();
+            procLights.clear();
+            parallelFloorOverlayLightBuf.clear();
+            parallelBlockLightBuf.clear();
+            parallelProcLights.clear();
+            if(bounds != null){
+                cullAllTreesSerial(bounds, pteam);
+            }
+        }
+    };
+
     public BlockRenderer(){
         for(int i = 0; i < BuildingCacheLayer.amount; i++){
             caches[i] = new Seq<>();
             queuedCacheDraws[i] = new Seq<>();
             queuedCacheIndices[i] = new IntSeq();
         }
+
+        ParallelFrameScheduler.registerDrainHook(new Runnable(){
+            @Override
+            public void run(){
+                clearParallelCullBuffers();
+            }
+        });
 
         Events.on(ClientLoadEvent.class, e -> {
             cracks = new TextureRegion[maxCrackSize][crackRegions];
@@ -258,6 +323,8 @@ public class BlockRenderer{
         lastCamY = lastCamX = -99; //invalidate camera position so blocks get updated
         pendingViewRebuild = false;
         lastViewRebuildFrame = -100L;
+        clearParallelCullBuffers();
+        parallelProcLights = new IntSet(256);
         RenderOptimizer.resetWorldState();
         hadMapLimit = state.rules.limitMapArea;
 
@@ -568,52 +635,71 @@ public class BlockRenderer{
         procLights.clear();
         dirtyChunks.clear();
 
-        var bounds = camera.bounds(Tmp.r3).grow(tilesize * 2f);
-
-        //draw floor lights
-        floorTree.intersect(bounds, lightview::add);
-        overlayTree.intersect(bounds, lightview::add);
-
-        blockLightTree.intersect(bounds, tile -> {
-            if(tile.block().emitLight && (tile.build == null || procLights.add(tile.build.pos()))){
-                lightview.add(tile);
-            }
-        });
-
+        var bounds = camera.bounds(parallelCullBoundsRect).grow(tilesize * 2f);
         Team pteam = player.team();
 
-        blockTree.intersect(bounds, tile -> {
-            var build = tile.build;
-            var block = tile.block();
+        float minX = bounds.x;
+        float minY = bounds.y;
+        float maxX = bounds.x + bounds.width;
+        float maxY = bounds.y + bounds.height;
 
-            if(block.drawCached){
-                int coords = Point2.pack(tile.x / chunkSize, tile.y / chunkSize);
-                if(chunksToDrawSet.add(coords)){
-                    chunksToDraw.add(coords);
-                }
-            }
+        boolean useParallel = ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_BLOCK_CULL);
+        int activeLanes = 1;
+        if(useParallel){
+            int barrierWorkers = ParallelFrameScheduler.getBarrierWorkerCount();
+            boolean hasBlocks = hasTreeEntries(blockTree);
+            boolean hasBlockLights = hasTreeEntries(blockLightTree);
+            boolean hasFloorOrOverlay = hasTreeEntries(floorTree) || hasTreeEntries(overlayTree);
+            boolean anySubdivided = (blockTree != null && !blockTree.leaf)
+                || (blockLightTree != null && !blockLightTree.leaf)
+                || (floorTree != null && !floorTree.leaf)
+                || (overlayTree != null && !overlayTree.leaf);
+            activeLanes = ParallelBlockCullPlanner.planLanes(
+                hasBlocks,
+                hasBlockLights,
+                hasFloorOrOverlay,
+                anySubdivided,
+                barrierWorkers,
+                parallelLaneTasks
+            );
+        }
 
-            if(build != null && block.hasConsumers && build.team == pteam){
-                tileWithConsumerView.add(build);
-            }
+        if(useParallel && activeLanes > 1){
+            parallelFloorOverlayLightBuf.clear();
+            parallelBlockLightBuf.clear();
+            parallelProcLights.clear();
+            parallelCullMinX = minX;
+            parallelCullMinY = minY;
+            parallelCullMaxX = maxX;
+            parallelCullMaxY = maxY;
+            parallelCullPlayerTeam = pteam;
+            parallelCullBounds = bounds;
+            parallelCullUsedFallback = false;
 
-            if(!block.drawDynamic){
-                if(build != null) tileExtraCachedView.add(build);
-                return;
-            }
+            try{
+                boolean dispatched = ParallelFrameScheduler.dispatchAndAwait(
+                    ParallelConfigPolicy.SUBSYSTEM_BLOCK_CULL,
+                    activeLanes,
+                    1,
+                    parallelCullSliceTask,
+                    parallelCullFallbackTask
+                );
 
-            if(build == null || procLinks.add(build.id)){
-                tileview.add(tile);
-            }
-
-            if(build != null && build.power != null && build.power.links.size > 0){
-                for(Building other : build.getPowerConnections(outArray2)){
-                    if(other.block instanceof PowerNode && procLinks.add(other.id)){ //TODO need a generic way to render connections!
-                        tileview.add(other.tile);
+                if(dispatched && !parallelCullUsedFallback){
+                    // Deterministic merge matching vanilla order: floorTree -> overlayTree -> blockLightTree.
+                    if(parallelFloorOverlayLightBuf.size > 0){
+                        lightview.addAll(parallelFloorOverlayLightBuf);
+                    }
+                    if(parallelBlockLightBuf.size > 0){
+                        lightview.addAll(parallelBlockLightBuf);
                     }
                 }
+            }finally{
+                clearParallelCullBuffers();
             }
-        });
+        }else{
+            cullAllTreesSerial(bounds, pteam);
+        }
 
         RenderOptimizer.setVisibleDynamicBlockCount(tileview.size);
 
@@ -677,6 +763,168 @@ public class BlockRenderer{
         lastCamY = avgy;
         lastRangeX = rangex;
         lastRangeY = rangey;
+    }
+
+    private void cullAllTreesSerial(Rect bounds, Team pteam){
+        //draw floor lights
+        if(floorTree != null) floorTree.intersect(bounds, lightview::add);
+        if(overlayTree != null) overlayTree.intersect(bounds, lightview::add);
+
+        if(blockLightTree != null){
+            blockLightTree.intersect(bounds, tile -> {
+                if(tile.block().emitLight && (tile.build == null || procLights.add(tile.build.pos()))){
+                    lightview.add(tile);
+                }
+            });
+        }
+
+        cullBlockTreeMainThread(bounds, pteam);
+    }
+
+    private void cullBlockTreeMainThread(Rect bounds, Team pteam){
+        if(blockTree == null) return;
+        blockTree.intersect(bounds, tile -> {
+            var build = tile.build;
+            var block = tile.block();
+
+            if(block.drawCached){
+                int coords = Point2.pack(tile.x / chunkSize, tile.y / chunkSize);
+                if(chunksToDrawSet.add(coords)){
+                    chunksToDraw.add(coords);
+                }
+            }
+
+            if(build != null && block.hasConsumers && build.team == pteam){
+                tileWithConsumerView.add(build);
+            }
+
+            if(!block.drawDynamic){
+                if(build != null) tileExtraCachedView.add(build);
+                return;
+            }
+
+            if(build == null || procLinks.add(build.id)){
+                tileview.add(tile);
+            }
+
+            if(build != null && build.power != null && build.power.links.size > 0){
+                for(Building other : build.getPowerConnections(outArray2)){
+                    if(other.block instanceof PowerNode && procLinks.add(other.id)){ //TODO need a generic way to render connections!
+                        tileview.add(other.tile);
+                    }
+                }
+            }
+        });
+    }
+
+    private static boolean hasTreeEntries(QuadTree<Tile> tree){
+        if(tree == null) return false;
+        return !tree.leaf || (tree.objects != null && !tree.objects.isEmpty());
+    }
+
+    private static boolean overlapsNode(QuadTree<Tile> child, float minX, float minY, float maxX, float maxY){
+        if(child == null) return false;
+        Rect nb = child.bounds;
+        return nb != null && ParallelBlockCullPlanner.overlapsBounds(nb.x, nb.y, nb.width, nb.height, minX, minY, maxX, maxY);
+    }
+
+    private static void cullFloorTreeReadOnly(
+        QuadTree<Tile> node,
+        float minX,
+        float minY,
+        float maxX,
+        float maxY,
+        Seq<Tile> out
+    ){
+        if(node == null) return;
+        // Match Arc QuadTree.intersect 1:1: prune children by child.bounds, never prune root.objects by root.bounds.
+        if(!node.leaf){
+            if(overlapsNode(node.topLeft, minX, minY, maxX, maxY)) cullFloorTreeReadOnly(node.topLeft, minX, minY, maxX, maxY, out);
+            if(overlapsNode(node.topRight, minX, minY, maxX, maxY)) cullFloorTreeReadOnly(node.topRight, minX, minY, maxX, maxY, out);
+            if(overlapsNode(node.botLeft, minX, minY, maxX, maxY)) cullFloorTreeReadOnly(node.botLeft, minX, minY, maxX, maxY, out);
+            if(overlapsNode(node.botRight, minX, minY, maxX, maxY)) cullFloorTreeReadOnly(node.botRight, minX, minY, maxX, maxY, out);
+        }
+        Seq<Tile> objs = node.objects;
+        if(objs != null){
+            for(int i = 0, n = objs.size; i < n; i++){
+                Tile tile = objs.get(i);
+                if(tile == null) continue;
+                Floor fl = tile.floor();
+                if(fl != null && ParallelBlockCullPlanner.overlapsCentered(tile.worldx(), tile.worldy(), fl.lightClipSize, minX, minY, maxX, maxY)){
+                    out.add(tile);
+                }
+            }
+        }
+    }
+
+    private static void cullOverlayTreeReadOnly(
+        QuadTree<Tile> node,
+        float minX,
+        float minY,
+        float maxX,
+        float maxY,
+        Seq<Tile> out
+    ){
+        if(node == null) return;
+        if(!node.leaf){
+            if(overlapsNode(node.topLeft, minX, minY, maxX, maxY)) cullOverlayTreeReadOnly(node.topLeft, minX, minY, maxX, maxY, out);
+            if(overlapsNode(node.topRight, minX, minY, maxX, maxY)) cullOverlayTreeReadOnly(node.topRight, minX, minY, maxX, maxY, out);
+            if(overlapsNode(node.botLeft, minX, minY, maxX, maxY)) cullOverlayTreeReadOnly(node.botLeft, minX, minY, maxX, maxY, out);
+            if(overlapsNode(node.botRight, minX, minY, maxX, maxY)) cullOverlayTreeReadOnly(node.botRight, minX, minY, maxX, maxY, out);
+        }
+        Seq<Tile> objs = node.objects;
+        if(objs != null){
+            for(int i = 0, n = objs.size; i < n; i++){
+                Tile tile = objs.get(i);
+                if(tile == null) continue;
+                Floor ov = tile.overlay();
+                if(ov != null && ParallelBlockCullPlanner.overlapsCentered(tile.worldx(), tile.worldy(), ov.lightClipSize, minX, minY, maxX, maxY)){
+                    out.add(tile);
+                }
+            }
+        }
+    }
+
+    private static void cullBlockLightTreeReadOnly(
+        QuadTree<Tile> node,
+        float minX,
+        float minY,
+        float maxX,
+        float maxY,
+        IntSet procLightsSet,
+        Seq<Tile> out
+    ){
+        if(node == null) return;
+        if(!node.leaf){
+            if(overlapsNode(node.topLeft, minX, minY, maxX, maxY)) cullBlockLightTreeReadOnly(node.topLeft, minX, minY, maxX, maxY, procLightsSet, out);
+            if(overlapsNode(node.topRight, minX, minY, maxX, maxY)) cullBlockLightTreeReadOnly(node.topRight, minX, minY, maxX, maxY, procLightsSet, out);
+            if(overlapsNode(node.botLeft, minX, minY, maxX, maxY)) cullBlockLightTreeReadOnly(node.botLeft, minX, minY, maxX, maxY, procLightsSet, out);
+            if(overlapsNode(node.botRight, minX, minY, maxX, maxY)) cullBlockLightTreeReadOnly(node.botRight, minX, minY, maxX, maxY, procLightsSet, out);
+        }
+        Seq<Tile> objs = node.objects;
+        if(objs != null){
+            for(int i = 0, n = objs.size; i < n; i++){
+                Tile tile = objs.get(i);
+                if(tile == null) continue;
+                Block block = tile.block();
+                if(block == null || !block.emitLight) continue;
+                if(ParallelBlockCullPlanner.overlapsCentered(
+                    tile.worldx() + block.offset, tile.worldy() + block.offset, block.lightClipSize, minX, minY, maxX, maxY)){
+                    Building b = tile.build;
+                    if(b == null || procLightsSet.add(b.pos())){
+                        out.add(tile);
+                    }
+                }
+            }
+        }
+    }
+
+    private void clearParallelCullBuffers(){
+        parallelFloorOverlayLightBuf.clear();
+        parallelBlockLightBuf.clear();
+        parallelProcLights.clear();
+        parallelCullPlayerTeam = null;
+        parallelCullBounds = null;
     }
 
     //debug method for drawing block bounds
