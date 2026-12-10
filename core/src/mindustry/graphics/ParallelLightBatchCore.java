@@ -46,7 +46,7 @@ public final class ParallelLightBatchCore{
 
     /**
      * Pure-float viewport culling check for a circle light of radius {@code radius} centered at {@code (x, y)}.
-     * Non-positive radius or NaN inputs evaluate to {@code false}.
+     * Non-positive/infinite radius or NaN/infinite coordinates evaluate to {@code false}.
      */
     public static boolean isCircleVisible(
         float x,
@@ -57,7 +57,9 @@ public final class ParallelLightBatchCore{
         float viewMaxX,
         float viewMaxY
     ){
-        if(!(radius > 0f)){
+        if(!(radius > 0f) || Float.isInfinite(radius)
+            || Float.isNaN(x) || Float.isNaN(y)
+            || Float.isInfinite(x) || Float.isInfinite(y)){
             return false;
         }
         return (x + radius) > viewMinX
@@ -79,6 +81,9 @@ public final class ParallelLightBatchCore{
      * copying {@code [0, usedFloats)} into the newly allocated array when growing mid-loop.
      */
     public static float[] ensureFloatCapacity(float[] current, int usedFloats, int requiredFloats){
+        if(requiredFloats <= 0){
+            return current != null ? current : new float[64 * FLOATS_PER_QUAD];
+        }
         if(current != null && current.length >= requiredFloats){
             return current;
         }
@@ -93,7 +98,7 @@ public final class ParallelLightBatchCore{
         }
         float[] nextBuf = new float[cap];
         if(current != null && usedFloats > 0){
-            int toCopy = Math.min(usedFloats, current.length);
+            int toCopy = Math.min(usedFloats, Math.min(current.length, nextBuf.length));
             System.arraycopy(current, 0, nextBuf, 0, toCopy);
         }
         return nextBuf;

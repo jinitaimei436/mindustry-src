@@ -8,7 +8,7 @@ import mindustry.core.parallel.ParallelExecutorEngine;
 import mindustry.core.parallel.ParallelFrameScheduler;
 import mindustry.entities.EntityGroup;
 import mindustry.gen.Drawc;
-import mindustry.gen.WeatherState;
+import mindustry.gen.WeatherStatec;
 
 /**
  * Runtime coordinator for Phase 8 parallel {@code Groups.draw} frustum culling.
@@ -42,6 +42,7 @@ public final class ParallelDrawCuller{
             Seq<Drawc> raw = activeRawSeq;
             if(raw == null) return;
             Seq<Drawc> out = laneBuffers[workerIndex];
+            if(out == null) return;
             float minX = viewMinX;
             float minY = viewMinY;
             float maxX = viewMaxX;
@@ -50,7 +51,7 @@ public final class ParallelDrawCuller{
             for(int i = startInclusive; i < endExclusive; i++){
                 Drawc d = raw.get(i);
                 if(d == null) continue;
-                boolean alwaysVisible = (d instanceof WeatherState);
+                boolean alwaysVisible = (d instanceof WeatherStatec);
                 if(ParallelDrawCullCore.isEntityVisible(
                     d.x(),
                     d.y(),
@@ -83,7 +84,7 @@ public final class ParallelDrawCuller{
         ParallelFrameScheduler.registerDrainHook(new Runnable(){
             @Override
             public void run(){
-                clearAllState();
+                resetOnDrain();
             }
         });
     }
@@ -116,12 +117,14 @@ public final class ParallelDrawCuller{
         float minY = cullViewport.y;
         float maxX = cullViewport.x + cullViewport.width;
         float maxY = cullViewport.y + cullViewport.height;
-        if(Float.isNaN(minX) || Float.isNaN(minY) || Float.isNaN(maxX) || Float.isNaN(maxY)){
+        if(Float.isNaN(minX) || Float.isNaN(minY) || Float.isNaN(maxX) || Float.isNaN(maxY)
+            || minX > maxX || minY > maxY){
             group.draw(Drawc::draw);
             return;
         }
 
-        ensureLaneBuffers(activeLanes);
+        int requiredLanes = Math.max(activeLanes, 1 + barrierWorkers);
+        ensureLaneBuffers(requiredLanes);
         clearLaneBuffersOnly();
 
         activeRawSeq = raw;
@@ -143,32 +146,44 @@ public final class ParallelDrawCuller{
             );
 
             if(dispatched && !usedFallback){
-                // Draw lanes 0..N-1 in strict original group order on the GL main thread.
+                // Track minimum observed raw.size during main-thread drawing so any entity
+                // appended after an earlier swap-remove (filling index < initialSize) is still visited
+                // without ever double-drawing a pre-existing entity.
+                int minObservedSize = initialSize;
                 for(int lane = 0; lane < laneBuffers.length; lane++){
                     Seq<Drawc> buf = laneBuffers[lane];
                     for(int j = 0, n = buf.size; j < n; j++){
                         Drawc d = buf.get(j);
                         if(d != null && d.isAdded()){
                             d.draw();
+                            if(raw.size < minObservedSize){
+                                minObservedSize = raw.size;
+                            }
                         }
                     }
                 }
 
-                // If any draw() dynamically spawned entities onto the tail of Groups.draw,
-                // match vanilla EntityGroup.draw() by processing newly appended tail items.
-                for(int i = initialSize; i < raw.size; i++){
+                // Process newly appended tail items (guarding swap-remove and capping iterations
+                // so a buggy mod spawning/removing inside draw() cannot infinite-loop).
+                int tailSteps = 0;
+                int maxTailSteps = Math.max(256, initialSize);
+                for(int i = minObservedSize; i < raw.size && tailSteps < maxTailSteps; i++){
+                    tailSteps++;
                     Drawc d = raw.get(i);
                     if(d != null && d.isAdded() && ParallelDrawCullCore.isEntityVisible(
                         d.x(),
                         d.y(),
                         d.clipSize(),
-                        d instanceof WeatherState,
+                        d instanceof WeatherStatec,
                         minX,
                         minY,
                         maxX,
                         maxY
                     )){
                         d.draw();
+                    }
+                    if(i < raw.size && raw.get(i) != d){
+                        i--;
                     }
                 }
             }
@@ -202,5 +217,11 @@ public final class ParallelDrawCuller{
         clearLaneBuffersOnly();
         activeRawSeq = null;
         activeGroup = null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void resetOnDrain(){
+        clearAllState();
+        laneBuffers = new Seq[0];
     }
 }

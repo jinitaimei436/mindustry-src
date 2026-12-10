@@ -45,6 +45,10 @@ public class LightRenderer{
             float v2 = parallelV2;
 
             float[] out = parallelVertBuffers[workerIndex];
+            if(out == null){
+                out = ParallelLightBatchCore.ensureFloatCapacity(null, 0, ParallelLightBatchCore.FLOATS_PER_QUAD);
+                parallelVertBuffers[workerIndex] = out;
+            }
             int count = 0;
 
             for(int i = startInclusive; i < endExclusive; i++){
@@ -280,6 +284,9 @@ public class LightRenderer{
         for(Runnable run : lights){
             run.run();
         }
+        Draw.color();
+        Draw.mixcol();
+        Draw.scl();
         drawCircles();
         Draw.reset();
         Draw.sort(true);
@@ -296,23 +303,27 @@ public class LightRenderer{
     }
 
     private void drawCircles(){
-        if(circleIndex <= 0) return;
+        int count = Math.min(circleIndex, circles.size);
+        if(count <= 0) return;
 
         if(circleRegion != null
             && circleRegion.texture != null
             && Core.camera != null
             && ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_DRAW_CULL)){
             int barrierWorkers = ParallelFrameScheduler.getBarrierWorkerCount();
-            int activeLanes = ParallelLightBatchCore.computeActiveLanes(circleIndex, barrierWorkers);
+            int activeLanes = ParallelLightBatchCore.computeActiveLanes(count, barrierWorkers);
             if(activeLanes > 1){
                 Core.camera.bounds(parallelViewport);
-                float minX = parallelViewport.x;
-                float minY = parallelViewport.y;
-                float maxX = parallelViewport.x + parallelViewport.width;
-                float maxY = parallelViewport.y + parallelViewport.height;
-                if(!Float.isNaN(minX) && !Float.isNaN(minY) && !Float.isNaN(maxX) && !Float.isNaN(maxY)){
-                    int maxItemsPerLane = (circleIndex + activeLanes - 1) / activeLanes;
-                    ensureParallelLaneCapacity(activeLanes, maxItemsPerLane * ParallelLightBatchCore.FLOATS_PER_QUAD);
+                float pad = (float)scaling;
+                float minX = parallelViewport.x - pad;
+                float minY = parallelViewport.y - pad;
+                float maxX = parallelViewport.x + parallelViewport.width + pad;
+                float maxY = parallelViewport.y + parallelViewport.height + pad;
+                if(!Float.isNaN(minX) && !Float.isNaN(minY) && !Float.isNaN(maxX) && !Float.isNaN(maxY)
+                    && minX <= maxX && minY <= maxY){
+                    int requiredLanes = Math.max(activeLanes, 1 + barrierWorkers);
+                    int maxItemsPerLane = (count + activeLanes - 1) / activeLanes;
+                    ensureParallelLaneCapacity(requiredLanes, maxItemsPerLane * ParallelLightBatchCore.FLOATS_PER_QUAD);
                     clearParallelVertCounts();
 
                     parallelMinX = minX;
@@ -325,29 +336,33 @@ public class LightRenderer{
                     parallelV2 = circleRegion.v2;
                     parallelCirclesUsedFallback = false;
 
-                    boolean dispatched = ParallelFrameScheduler.dispatchAndAwait(
-                        ParallelConfigPolicy.SUBSYSTEM_DRAW_CULL,
-                        circleIndex,
-                        ParallelLightBatchCore.MIN_CIRCLES_PER_WORKER,
-                        parallelCircleSliceTask,
-                        parallelCircleFallbackTask
-                    );
+                    try{
+                        boolean dispatched = ParallelFrameScheduler.dispatchAndAwait(
+                            ParallelConfigPolicy.SUBSYSTEM_DRAW_CULL,
+                            count,
+                            ParallelLightBatchCore.MIN_CIRCLES_PER_WORKER,
+                            parallelCircleSliceTask,
+                            parallelCircleFallbackTask
+                        );
 
-                    if(dispatched && !parallelCirclesUsedFallback){
-                        Texture tex = circleRegion.texture;
-                        for(int lane = 0; lane < parallelVertCounts.length; lane++){
-                            int totalFloats = parallelVertCounts[lane];
-                            if(totalFloats <= 0) continue;
-                            float[] verts = parallelVertBuffers[lane];
-                            int offset = 0;
-                            while(offset < totalFloats){
-                                int chunk = Math.min(ParallelLightBatchCore.MAX_FLOATS_PER_SUBMIT, totalFloats - offset);
-                                Draw.vert(tex, verts, offset, chunk);
-                                offset += chunk;
+                        if(dispatched && !parallelCirclesUsedFallback){
+                            Texture tex = circleRegion.texture;
+                            for(int lane = 0; lane < parallelVertCounts.length; lane++){
+                                int totalFloats = parallelVertCounts[lane];
+                                if(totalFloats <= 0) continue;
+                                float[] verts = parallelVertBuffers[lane];
+                                if(verts == null) continue;
+                                int offset = 0;
+                                while(offset < totalFloats){
+                                    int chunk = Math.min(ParallelLightBatchCore.MAX_FLOATS_PER_SUBMIT, totalFloats - offset);
+                                    Draw.vert(tex, verts, offset, chunk);
+                                    offset += chunk;
+                                }
                             }
                         }
+                    }finally{
+                        clearParallelVertCounts();
                     }
-                    clearParallelVertCounts();
                     return;
                 }
             }
@@ -357,8 +372,11 @@ public class LightRenderer{
     }
 
     private void drawCirclesSerial(){
-        for(int i = 0; i < circleIndex; i++){
+        if(circleRegion == null) return;
+        int count = Math.min(circleIndex, circles.size);
+        for(int i = 0; i < count; i++){
             var cir = circles.items[i];
+            if(cir == null) continue;
             Draw.color(cir.color);
             Draw.rect(circleRegion, cir.x, cir.y, cir.radius * 2, cir.radius * 2);
         }
