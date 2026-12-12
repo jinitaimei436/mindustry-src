@@ -9,6 +9,7 @@ import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
+import mindustry.core.PerfDetailProfiler;
 import mindustry.core.parallel.*;
 
 import static mindustry.Vars.*;
@@ -270,6 +271,8 @@ public class LightRenderer{
             return;
         }
 
+        long lightPerfT0 = PerfDetailProfiler.isEnabled() ? Time.nanos() : 0L;
+
         if(circleRegion == null) circleRegion = Core.atlas.find("circle-shadow");
 
         buffer.resize(Core.graphics.getWidth()/scaling, Core.graphics.getHeight()/scaling);
@@ -300,6 +303,7 @@ public class LightRenderer{
         lights.clear();
         circleIndex = 0;
         RenderOptimizer.beginLightPass();
+        if(lightPerfT0 != 0L) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_LIGHTS, Time.timeSinceNanos(lightPerfT0));
     }
 
     private void drawCircles(){

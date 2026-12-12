@@ -1,5 +1,6 @@
 package mindustry.core.parallel;
 
+import mindustry.core.PerfDetailProfiler;
 import mindustry.game.Team;
 import mindustry.game.Teams.TeamData;
 import mindustry.gen.Building;
@@ -79,6 +80,7 @@ public final class ParallelWorldSnapshot{
 
         boolean coreCapture = state.rules != null && state.rules.coreCapture;
         data.beginFrame(w, h, state.updateId, Team.derelict.id, coreCapture);
+        PerfDetailProfiler.recordSnapshotCapture();
 
         if(captureUnits){
             captureUnitsInternal(captureUnitRefs);

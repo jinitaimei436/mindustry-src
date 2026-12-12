@@ -73,6 +73,16 @@ public final class ParallelTargetSolverCore{
     private static final int INITIAL_QUERY_CAPACITY = 128;
     private static final int SHRINK_QUERY_THRESHOLD = 4096;
 
+    /**
+     * Returns whether capturing a full-world snapshot for turret/repair pre-solving is worthwhile.
+     * On cleared mega-bases (only 1 active non-derelict team and no recent damage), skipping
+     * snapshot capture avoids per-frame full-map building scans and memory bandwidth overhead
+     * while leaving vanilla live targeting 100% intact for any edge cases.
+     */
+    public static boolean shouldRequestSnapshot(int activeCombatTeams, boolean hasRecentDamage){
+        return activeCombatTeams >= 2 || hasRecentDamage;
+    }
+
     // ---- Pending Query SoA ----
     public int queryCount = 0;
     public int[] querySelfBuildingIndex = new int[INITIAL_QUERY_CAPACITY];

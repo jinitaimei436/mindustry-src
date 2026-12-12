@@ -5,6 +5,7 @@ import arc.math.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.content.*;
+import mindustry.core.PerfDetailProfiler;
 import mindustry.game.EventType.*;
 import mindustry.game.Schematic.*;
 import mindustry.game.coop.*;
@@ -95,7 +96,9 @@ public class Universe{
             //auto-run turns
             if(turnCounter >= turnDuration){
                 turnCounter = 0;
+                long saveT0 = PerfDetailProfiler.isEnabled() ? Time.nanos() : 0L;
                 runTurn();
+                if(saveT0 != 0L) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_UNIV_SAVE, Time.timeSinceNanos(saveT0));
             }
 
             if(secondCounter >= 1){
@@ -104,6 +107,7 @@ public class Universe{
                 secondCounter %= 1f;
 
                 // Real-time 1-second settlement (coordinates GlobalStrategyManager, Cross-Sector Power, Conveyors & future extensions)
+                long stratT0 = PerfDetailProfiler.isEnabled() ? Time.nanos() : 0L;
                 Planet curPlanet = state.getPlanet();
                 for(Planet planet : content.planets()){
                     if(curPlanet != null && curPlanet != planet && !curPlanet.updateGroup.contains(planet) && !planet.updateGroup.contains(curPlanet)){
@@ -111,10 +115,13 @@ public class Universe{
                     }
                     strategy.update(planet, elapsedSec);
                 }
+                if(stratT0 != 0L) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_GLOBAL_STRAT, Time.timeSinceNanos(stratT0));
 
                 //save every few seconds
                 if(seconds % 10 == 1){
+                    long saveT0 = PerfDetailProfiler.isEnabled() ? Time.nanos() : 0L;
                     save();
+                    if(saveT0 != 0L) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_UNIV_SAVE, Time.timeSinceNanos(saveT0));
                 }
             }
         }

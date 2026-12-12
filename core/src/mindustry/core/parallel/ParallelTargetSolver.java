@@ -13,6 +13,7 @@ import mindustry.game.EventType.BuildDamageEvent;
 import mindustry.game.EventType.BuildTeamChangeEvent;
 import mindustry.game.EventType.TileChangeEvent;
 import mindustry.game.Team;
+import mindustry.game.Teams.TeamData;
 import mindustry.gen.Building;
 import mindustry.gen.Posc;
 import mindustry.gen.TimedKillc;
@@ -52,10 +53,10 @@ import static mindustry.Vars.world;
  */
 public final class ParallelTargetSolver{
 
-    private static final int SPLIT_TWO_WORKERS_THRESHOLD = 64;
     private static final float MIN_LOOKAHEAD_TICKS = 3.1f;
     private static final float MAX_LOOKAHEAD_TICKS = 4.5f;
     private static final float REPAIR_SEARCH_INTERVAL = 20f;
+    private static final long RECENT_DAMAGE_WINDOW_TICKS = 180L;
 
     private static final ParallelTargetSolverCore core = new ParallelTargetSolverCore();
 
@@ -66,9 +67,7 @@ public final class ParallelTargetSolver{
     private static boolean initialized = false;
     private static boolean waveInFlight = false;
     private static int submittedSlices = 0;
-    private static int sliceSplitMid = 0;
     private static volatile boolean slice0Done = false;
-    private static volatile boolean slice1Done = false;
 
     private static ParallelWorldSnapshot activeSnapshot = null;
     private static long stagedSnapshotUpdateId = -1L;
@@ -80,6 +79,7 @@ public final class ParallelTargetSolver{
     private static int unitSpawnEpoch = 0;
     private static int buildingMutationEpoch = 0;
     private static int buildingDamageEpoch = 0;
+    private static long lastDamageUpdateId = -1000L;
 
     private static final Runnable singleWaveTask = new Runnable(){
         @Override
@@ -89,22 +89,6 @@ public final class ParallelTargetSolver{
             core.buildSpatialIndex(snap.data);
             core.solveAll();
             slice0Done = true;
-        }
-    };
-
-    private static final Runnable splitSlice0Task = new Runnable(){
-        @Override
-        public void run(){
-            core.solveQueryRange(0, sliceSplitMid);
-            slice0Done = true;
-        }
-    };
-
-    private static final Runnable splitSlice1Task = new Runnable(){
-        @Override
-        public void run(){
-            core.solveQueryRange(sliceSplitMid, core.queryCount);
-            slice1Done = true;
         }
     };
 
@@ -128,7 +112,12 @@ public final class ParallelTargetSolver{
         Events.on(BlockDestroyEvent.class, e -> buildingMutationEpoch++);
         Events.on(BuildTeamChangeEvent.class, e -> buildingMutationEpoch++);
         Events.on(TileChangeEvent.class, e -> buildingMutationEpoch++);
-        Events.on(BuildDamageEvent.class, e -> buildingDamageEpoch++);
+        Events.on(BuildDamageEvent.class, e -> {
+            buildingDamageEpoch++;
+            if(state != null){
+                lastDamageUpdateId = state.updateId;
+            }
+        });
     }
 
     /** Called on the main thread from {@code UnitComp.add()} whenever a living unit enters the world. */
@@ -137,14 +126,50 @@ public final class ParallelTargetSolver{
     }
 
     public static boolean wantsSnapshot(){
-        return ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_TURRET_SOLVER)
-            && ParallelFrameScheduler.getOverlapWorkerCount() > 0
-            && state != null
-            && state.isGame()
-            && !state.isPaused()
-            && !state.isEditor()
-            && world != null
-            && !world.isInvalidMap();
+        if(!ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_TURRET_SOLVER)
+            || ParallelFrameScheduler.getOverlapWorkerCount() <= 0
+            || state == null
+            || !state.isGame()
+            || state.isPaused()
+            || state.isEditor()
+            || world == null
+            || world.isInvalidMap()){
+            return false;
+        }
+        return hasCombatOrRecentDamage();
+    }
+
+    private static boolean hasCombatOrRecentDamage(){
+        boolean hasRecentDamage = lastDamageUpdateId >= 0L
+            && state.updateId >= lastDamageUpdateId
+            && (state.updateId - lastDamageUpdateId) <= RECENT_DAMAGE_WINDOW_TICKS;
+        if(hasRecentDamage){
+            return ParallelTargetSolverCore.shouldRequestSnapshot(0, true);
+        }
+
+        if(state.teams == null) return false;
+        boolean coreCapture = state.rules != null && state.rules.coreCapture;
+        var teams = state.teams.present.size > 0 ? state.teams.present : state.teams.getActive();
+        int combatTeams = 0;
+        for(int i = 0, n = teams.size; i < n; i++){
+            TeamData td = teams.get(i);
+            if(td == null || td.team == null) continue;
+            if(td.team == Team.derelict){
+                if(coreCapture && td.buildings != null && !td.buildings.isEmpty()){
+                    combatTeams++;
+                }
+                continue;
+            }
+            boolean hasUnits = td.units != null && !td.units.isEmpty();
+            boolean hasBuilds = td.buildings != null && !td.buildings.isEmpty();
+            if(hasUnits || hasBuilds){
+                combatTeams++;
+                if(combatTeams >= 2){
+                    break;
+                }
+            }
+        }
+        return ParallelTargetSolverCore.shouldRequestSnapshot(combatTeams, false);
     }
 
     /**
@@ -267,45 +292,20 @@ public final class ParallelTargetSolver{
         stagedBuildingEpoch = buildingMutationEpoch;
         stagedBuildingDamageEpoch = buildingDamageEpoch;
         slice0Done = false;
-        slice1Done = false;
 
-        int overlapWorkers = ParallelFrameScheduler.getOverlapWorkerCount();
-        if(overlapWorkers >= 2 && totalQueries >= SPLIT_TWO_WORKERS_THRESHOLD){
-            core.buildSpatialIndex(data);
-            sliceSplitMid = totalQueries >>> 1;
-            boolean ok0 = ParallelFrameScheduler.submitOverlapTask(
-                ParallelConfigPolicy.SUBSYSTEM_TURRET_SOLVER,
-                splitSlice0Task
-            );
-            boolean ok1 = ok0 && ParallelFrameScheduler.submitOverlapTask(
-                ParallelConfigPolicy.SUBSYSTEM_TURRET_SOLVER,
-                splitSlice1Task
-            );
-            if(ok0 && ok1){
-                submittedSlices = 2;
-                waveInFlight = true;
-            }else if(ok0){
-                // Slice 0 is already running; keep submittedSlices = 2 so slice1Done == false cleanly aborts commit.
-                submittedSlices = 2;
-                waveInFlight = true;
-            }else{
-                activeSnapshot = null;
-                core.beginQueries();
-                clearQueryAmmo();
-            }
+        // Always execute spatial index construction + batch solve on the background overlap worker
+        // so the GL main thread never pays spatial-hash build cost during stateUpdate.
+        boolean ok = ParallelFrameScheduler.submitOverlapTask(
+            ParallelConfigPolicy.SUBSYSTEM_TURRET_SOLVER,
+            singleWaveTask
+        );
+        if(ok){
+            submittedSlices = 1;
+            waveInFlight = true;
         }else{
-            boolean ok = ParallelFrameScheduler.submitOverlapTask(
-                ParallelConfigPolicy.SUBSYSTEM_TURRET_SOLVER,
-                singleWaveTask
-            );
-            if(ok){
-                submittedSlices = 1;
-                waveInFlight = true;
-            }else{
-                activeSnapshot = null;
-                core.beginQueries();
-                clearQueryAmmo();
-            }
+            activeSnapshot = null;
+            core.beginQueries();
+            clearQueryAmmo();
         }
     }
 
@@ -337,8 +337,7 @@ public final class ParallelTargetSolver{
         ParallelWorldSnapshot snap = activeSnapshot;
         activeSnapshot = null;
 
-        boolean completed = (submittedSlices == 1 && slice0Done)
-            || (submittedSlices == 2 && slice0Done && slice1Done);
+        boolean completed = (submittedSlices == 1 && slice0Done);
         submittedSlices = 0;
 
         if(!completed || snap == null || state == null || !state.isGame() || state.isPaused() || state.isEditor()){
@@ -541,12 +540,12 @@ public final class ParallelTargetSolver{
         waveInFlight = false;
         submittedSlices = 0;
         slice0Done = false;
-        slice1Done = false;
         activeSnapshot = null;
         stagedSnapshotUpdateId = -1L;
         stagedUnitSpawnEpoch = 0;
         stagedBuildingEpoch = 0;
         stagedBuildingDamageEpoch = 0;
+        lastDamageUpdateId = -1000L;
         unitSpawnEpoch++;
         buildingMutationEpoch++;
         buildingDamageEpoch++;

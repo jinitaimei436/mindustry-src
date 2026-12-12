@@ -1,6 +1,7 @@
 package mindustry.core;
 
 import arc.*;
+import arc.func.*;
 import arc.math.*;
 import arc.util.*;
 import mindustry.*;
@@ -38,6 +39,24 @@ import static mindustry.Vars.*;
  * This class should <i>not</i> call any outside methods to change state of modules, but instead fire events.
  */
 public class Logic implements ApplicationListener{
+
+    private final Cons<Building> profiledBuildingUpdater = new Cons<Building>(){
+        @Override
+        public void get(Building b){
+            if(b == null) return;
+            boolean sample = PerfDetailProfiler.shouldSampleNextBuilding();
+            if(sample){
+                long t0 = Time.nanos();
+                b.update();
+                String name = b.block != null ? b.block.name : "unknown";
+                PerfDetailProfiler.recordBuildingUpdate(name, Time.timeSinceNanos(t0), true);
+            }else{
+                b.update();
+                String name = b.block != null ? b.block.name : "unknown";
+                PerfDetailProfiler.recordBuildingUpdate(name, 0L, false);
+            }
+        }
+    };
 
     public Logic(){
         FormationManager.get().init();
@@ -327,6 +346,7 @@ public class Logic implements ApplicationListener{
 
     public void reset(){
         ParallelFrameScheduler.drainAll();
+        PerfDetailProfiler.reset();
         FormationManager.get().clear();
         Groups.clear();
         Time.clear();
@@ -527,7 +547,14 @@ public class Logic implements ApplicationListener{
         PerfCounter.powerUpdate.end();
 
         PerfCounter.buildingUpdate.begin();
-        if(!editor) Groups.build.update();
+        if(!editor){
+            if(PerfDetailProfiler.isEnabled()){
+                PerfDetailProfiler.beginBuildingFrame();
+                Groups.build.each(profiledBuildingUpdater);
+            }else{
+                Groups.build.update();
+            }
+        }
         PerfCounter.buildingUpdate.end();
 
         PerfCounter.bulletUpdate.begin();
@@ -544,15 +571,24 @@ public class Logic implements ApplicationListener{
         PerfCounter.frame.begin();
 
         PerfCounter.stateUpdate.begin();
+        boolean detailedPerf = PerfDetailProfiler.isEnabled();
+        long perfT0;
 
+        perfT0 = detailedPerf ? Time.nanos() : 0L;
         ParallelFrameScheduler.awaitOverlapWave();
         ParallelTargetSolver.commitCompletedTasks();
         if(universe != null){
             universe.strategy.commitCompletedAsyncSteps();
         }
+        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_PARALLEL, Time.timeSinceNanos(perfT0));
 
+        perfT0 = detailedPerf ? Time.nanos() : 0L;
         Events.fire(Trigger.update);
+        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_TRIGGERS, Time.timeSinceNanos(perfT0));
+
+        perfT0 = detailedPerf ? Time.nanos() : 0L;
         universe.updateGlobal();
+        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_UNIVERSE, Time.timeSinceNanos(perfT0));
 
         if(Core.settings.modified() && !state.isPlaying()){
             netServer.admins.forceSave();
@@ -563,28 +599,42 @@ public class Logic implements ApplicationListener{
 
         if(state.isGame()){
             if(!net.client() && (state.isPaused() || !StateOptimizer.shouldOptimizeTeamStats())){
+                perfT0 = detailedPerf ? Time.nanos() : 0L;
                 state.enemies = Groups.unit.count(u -> u.team() == state.rules.waveTeam && u.isEnemy());
+                if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_TEAM_STATS, Time.timeSinceNanos(perfT0));
             }
 
             if(!state.isPaused()){
+                perfT0 = detailedPerf ? Time.nanos() : 0L;
                 Events.fire(Trigger.beforeGameUpdate);
+                if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_TRIGGERS, Time.timeSinceNanos(perfT0));
 
                 float delta = Core.graphics.getDeltaTime();
                 state.tick += Float.isNaN(delta) || Float.isInfinite(delta) ? 0f : delta * 60f;
                 state.updateId ++;
+
+                perfT0 = detailedPerf ? Time.nanos() : 0L;
                 state.teams.updateTeamStats();
+                if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_TEAM_STATS, Time.timeSinceNanos(perfT0));
+
                 MapPreviewLoader.checkPreviews();
 
                 if(state.rules.fog){
+                    perfT0 = detailedPerf ? Time.nanos() : 0L;
                     fogControl.update();
+                    if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_FOG, Time.timeSinceNanos(perfT0));
                 }
 
                 if(state.isCampaign()){
+                    perfT0 = detailedPerf ? Time.nanos() : 0L;
                     state.rules.sector.info.update();
+                    if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_SECTOR_INFO, Time.timeSinceNanos(perfT0));
                 }
 
                 if(state.isCampaign()){
+                    perfT0 = detailedPerf ? Time.nanos() : 0L;
                     universe.update();
+                    if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_UNIVERSE, Time.timeSinceNanos(perfT0));
                 }
                 Time.update();
 
@@ -594,6 +644,7 @@ public class Logic implements ApplicationListener{
                 if(!net.client() && !state.isEditor()){
                     updateWeather();
 
+                    perfT0 = detailedPerf ? Time.nanos() : 0L;
                     for(TeamData data : state.teams.getActive()){
                         var rules = data.team.rules();
                         if(rules.fillItems && data.cores.size > 0){
@@ -631,6 +682,7 @@ public class Logic implements ApplicationListener{
                     }
 
                     mindustry.ai.tactical.TacticalAIControllerHub.get().update();
+                    if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_TEAM_AI, Time.timeSinceNanos(perfT0));
                 }
 
                 if(!state.isEditor()){
@@ -655,12 +707,16 @@ public class Logic implements ApplicationListener{
                 }
 
                 if(!state.isEditor()){
+                    perfT0 = detailedPerf ? Time.nanos() : 0L;
                     LogicOptimizer.updateTick();
+                    if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_LOGIC_OPT, Time.timeSinceNanos(perfT0));
                 }
 
                 updateEntities();
 
+                perfT0 = detailedPerf ? Time.nanos() : 0L;
                 Events.fire(Trigger.afterGameUpdate);
+                if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_TRIGGERS, Time.timeSinceNanos(perfT0));
             }
 
             if(runStateCheck){
@@ -668,13 +724,18 @@ public class Logic implements ApplicationListener{
             }
 
             if(state.isGame() && !state.isPaused() && !state.isEditor() && !world.isInvalidMap()){
+                perfT0 = detailedPerf ? Time.nanos() : 0L;
                 dispatchRenderOverlapWave();
+                if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_PARALLEL, Time.timeSinceNanos(perfT0));
             }
         }else if(netServer.isWaitingForPlayers() && runStateCheck){
             checkGameState();
         }
 
         PerfCounter.stateUpdate.end(PerfCounter.entityUpdate.latestValueNs());
+        if(detailedPerf){
+            PerfDetailProfiler.recordStateTotalNanos(PerfCounter.stateUpdate.latestValueNs());
+        }
     }
 
     /** Captures an on-demand SoA world snapshot and dispatches active Render-Overlap background tasks. */

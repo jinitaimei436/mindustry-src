@@ -11,12 +11,16 @@ import arc.struct.*;
 import arc.util.*;
 import arc.util.pooling.*;
 import mindustry.core.*;
+import mindustry.core.parallel.*;
+import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.ui.*;
 
 import static mindustry.core.PerfCounter.*;
 
 public class PerformanceFragment{
+    private static final long DETAIL_REFRESH_MS = 250L;
+
     private static final ObjectMap<PerfCounter, Color> counterToColor = ObjectMap.of(
         buildingUpdate, Pal.items,
         powerUpdate, Pal.powerLight,
@@ -28,6 +32,13 @@ public class PerformanceFragment{
         entityMisc, Color.sky,
         bulletUpdate, Pal.redDust
     );
+
+    private final StringBuilder detailBuf = new StringBuilder(512);
+    private long lastDetailRefresh = 0L;
+    private String cachedStateText = "";
+    private String cachedBuildText = "";
+    private String cachedRenderText = "";
+    private String cachedSummaryText = "";
 
     private static Color color(PerfCounter counter){
         return counterToColor.get(counter, Color.white);
@@ -45,31 +56,169 @@ public class PerformanceFragment{
             var outer = t.table(Styles.black8, i -> {
                 i.margin(6f);
                 i.add(new PerfBar()).size(400f, 50f);
-            }).padBottom(8f);
+            }).padBottom(6f);
 
             t.row();
 
-            t.table(Styles.black8, i -> {
-                i.margin(3f);
-                i.left().top();
+            t.table(body -> {
+                body.top().left();
 
-                float fscl = 1f;
-                i.defaults().left();
-                for(PerfCounter counter : displayedCounters){
-                    i.label(() -> counter.name() + ": " + Strings.fixed(counter.valueMs(), 1)).style(Styles.outlineLabel).color(color(counter)).with(l -> l.setFontScale(fscl)).row();
-                }
+                // Left column: classic top-level PerfCounter list
+                body.table(Styles.black8, i -> {
+                    i.margin(4f);
+                    i.left().top();
 
-                i.add().height(30f).row();
+                    float fscl = 0.9f;
+                    i.defaults().left();
+                    for(PerfCounter counter : displayedCounters){
+                        i.label(() -> counter.name() + ": " + Strings.fixed(counter.valueMs(), 1))
+                            .style(Styles.outlineLabel)
+                            .color(color(counter))
+                            .with(l -> l.setFontScale(fscl))
+                            .row();
+                    }
 
-                for(PerfCounter counter : all){
-                    if(Structs.contains(displayedCounters, counter)) continue;
+                    i.add().height(16f).row();
 
-                    i.label(() -> counter.name() + ": " + Strings.fixed(counter.valueMs(), 1)).style(Styles.outlineLabel).with(l -> l.setFontScale(fscl)).color(color(counter)).row();
-                }
+                    for(PerfCounter counter : all){
+                        if(Structs.contains(displayedCounters, counter)) continue;
+
+                        i.label(() -> counter.name() + ": " + Strings.fixed(counter.valueMs(), 1))
+                            .style(Styles.outlineLabel)
+                            .with(l -> l.setFontScale(fscl))
+                            .color(color(counter))
+                            .row();
+                    }
+                }).top().left();
+
+                // Right column: detailed breakdown of stateUpdate, buildingUpdate Top6, render & system summary
+                body.table(Styles.black8, d -> {
+                    d.margin(5f);
+                    d.top().left();
+                    d.defaults().left();
+
+                    float detailScale = 0.78f;
+
+                    d.label(() -> {
+                        refreshDetailTextsIfDue();
+                        return cachedSummaryText;
+                    }).style(Styles.outlineLabel).color(Color.lightGray).with(l -> l.setFontScale(detailScale)).padBottom(4f).row();
+
+                    d.label(() -> cachedStateText)
+                        .style(Styles.outlineLabel).color(Color.cyan).with(l -> l.setFontScale(detailScale)).padBottom(4f).row();
+
+                    d.label(() -> cachedBuildText)
+                        .style(Styles.outlineLabel).color(Pal.items).with(l -> l.setFontScale(detailScale)).padBottom(4f).row();
+
+                    d.label(() -> cachedRenderText)
+                        .style(Styles.outlineLabel).color(Pal.reactorPurple).with(l -> l.setFontScale(detailScale)).row();
+                }).top().left().padLeft(6f);
             }).left();
 
             outer.get().toFront();
         });
+    }
+
+    private void refreshDetailTextsIfDue(){
+        long now = Time.millis();
+        if(now - lastDetailRefresh < DETAIL_REFRESH_MS && !cachedStateText.isEmpty()){
+            return;
+        }
+        lastDetailRefresh = now;
+
+        // 1. Live summary
+        detailBuf.setLength(0);
+        int fps = Core.graphics != null ? Core.graphics.getFramesPerSecond() : 0;
+        int builds = Groups.build != null ? Groups.build.size() : 0;
+        int units = Groups.unit != null ? Groups.unit.size() : 0;
+        int bullets = Groups.bullet != null ? Groups.bullet.size() : 0;
+        int draws = Groups.draw != null ? Groups.draw.size() : 0;
+        int snapCount = PerfDetailProfiler.snapshotCapturesInWindow();
+        int win = Math.max(1, PerfDetailProfiler.windowSampleCount());
+        detailBuf.append("[FPS ").append(fps)
+            .append("] B:").append(builds)
+            .append(" U:").append(units)
+            .append(" D:").append(draws)
+            .append(" Bul:").append(bullets).append('\n');
+        detailBuf.append("Opt R:").append(shortMode(RenderOptimizer.getMode()))
+            .append(" L:").append(shortMode(LogicOptimizer.getMode()))
+            .append(" S:").append(shortMode(StateOptimizer.getMode()))
+            .append(" P:").append(shortMode(ParallelFrameScheduler.getMode()))
+            .append('(').append(ParallelFrameScheduler.getTotalWorkerCount()).append("t)")
+            .append(" Snap:").append(snapCount).append('/').append(win).append('f');
+        cachedSummaryText = detailBuf.toString();
+
+        // 2. stateUpdate breakdown (mean / 120f peak)
+        detailBuf.setLength(0);
+        detailBuf.append("-- stateUpdate (均/峰 ms) --\n");
+        appendSec(detailBuf, "universe ", PerfDetailProfiler.STATE_UNIVERSE);
+        detailBuf.append(" [strat:");
+        appendMeanPeakCompact(detailBuf, PerfDetailProfiler.STATE_GLOBAL_STRAT);
+        detailBuf.append(" save:");
+        appendMeanPeakCompact(detailBuf, PerfDetailProfiler.STATE_UNIV_SAVE);
+        detailBuf.append("]\n");
+        appendSecLine(detailBuf, "triggers ", PerfDetailProfiler.STATE_TRIGGERS, "fog ", PerfDetailProfiler.STATE_FOG);
+        appendSecLine(detailBuf, "teamStat ", PerfDetailProfiler.STATE_TEAM_STATS, "sectInf ", PerfDetailProfiler.STATE_SECTOR_INFO);
+        appendSecLine(detailBuf, "teamAi   ", PerfDetailProfiler.STATE_TEAM_AI, "logicOp ", PerfDetailProfiler.STATE_LOGIC_OPT);
+        appendSecLine(detailBuf, "parallel ", PerfDetailProfiler.STATE_PARALLEL, "stOther ", PerfDetailProfiler.STATE_OTHER);
+        trimTrailingNewline(detailBuf);
+        cachedStateText = detailBuf.toString();
+
+        // 3. buildingUpdate per-block-name Top 6
+        detailBuf.setLength(0);
+        detailBuf.append("-- buildingUpdate Top6 (采样估算) --");
+        int topN = PerfDetailProfiler.topBlockCount();
+        if(topN <= 0){
+            detailBuf.append("\n(暂无建筑数据)");
+        }else{
+            for(int i = 0; i < topN; i++){
+                detailBuf.append('\n')
+                    .append(i + 1).append(". ")
+                    .append(PerfDetailProfiler.topBlockName(i))
+                    .append(" x").append(PerfDetailProfiler.topBlockEntityCount(i))
+                    .append(": ").append(Strings.fixed(PerfDetailProfiler.topBlockMeanMs(i), 2)).append("ms");
+            }
+        }
+        cachedBuildText = detailBuf.toString();
+
+        // 4. render breakdown (mean / 120f peak)
+        detailBuf.setLength(0);
+        detailBuf.append("-- render (均/峰 ms) --\n");
+        appendSecLine(detailBuf, "blkCull  ", PerfDetailProfiler.RENDER_BLOCK_CULL, "blkDraw ", PerfDetailProfiler.RENDER_BLOCK_DRAW);
+        appendSecLine(detailBuf, "entities ", PerfDetailProfiler.RENDER_ENTITIES, "flush   ", PerfDetailProfiler.RENDER_FLUSH);
+        appendSecLine(detailBuf, " -floor  ", PerfDetailProfiler.RENDER_FLOOR, " -light ", PerfDetailProfiler.RENDER_LIGHTS);
+        trimTrailingNewline(detailBuf);
+        cachedRenderText = detailBuf.toString();
+    }
+
+    private static void trimTrailingNewline(StringBuilder sb){
+        if(sb.length() > 0 && sb.charAt(sb.length() - 1) == '\n'){
+            sb.setLength(sb.length() - 1);
+        }
+    }
+
+    private static void appendSec(StringBuilder sb, String label, int sectionId){
+        sb.append(label);
+        appendMeanPeakCompact(sb, sectionId);
+    }
+
+    private static void appendMeanPeakCompact(StringBuilder sb, int sectionId){
+        sb.append(Strings.fixed(PerfDetailProfiler.meanMs(sectionId), 1))
+            .append('/')
+            .append(Strings.fixed(PerfDetailProfiler.peakMs(sectionId), 1));
+    }
+
+    private static void appendSecLine(StringBuilder sb, String labelA, int secA, String labelB, int secB){
+        appendSec(sb, labelA, secA);
+        sb.append(" | ");
+        appendSec(sb, labelB, secB);
+        sb.append('\n');
+    }
+
+    private static String shortMode(int mode){
+        if(mode <= 0) return "关";
+        if(mode == 1) return "普";
+        return "激";
     }
 
     static class PerfBar extends Element{

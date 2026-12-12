@@ -216,6 +216,7 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
     @Override
     public void update(){
         PerfCounter.update.begin();
+        PerfDetailProfiler.setEnabled(Core.settings != null && Core.settings.getBool("showperformance", false));
 
         int targetfps = ios ? 0 : Core.settings.getInt("fpscap", 120);
         boolean changed = lastTargetFps != targetfps && lastTargetFps != -1;
@@ -280,6 +281,7 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
         for(var counter : PerfCounter.all){
             counter.checkUpdate();
         }
+        PerfDetailProfiler.endFrame();
     }
 
     @Override

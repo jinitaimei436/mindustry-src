@@ -324,8 +324,11 @@ public class Renderer implements ApplicationListener{
 
         Draw.proj(camera);
 
+        boolean detailedPerf = PerfDetailProfiler.isEnabled();
+        long perfT0 = detailedPerf ? Time.nanos() : 0L;
         blocks.checkChanges();
         blocks.processBlocks();
+        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_BLOCK_CULL, Time.timeSinceNanos(perfT0));
 
         Draw.sort(true);
 
@@ -337,7 +340,7 @@ public class Renderer implements ApplicationListener{
         }
 
         Draw.draw(Layer.background, this::drawBackground);
-        Draw.draw(Layer.floor, blocks.floor::drawFloor);
+        Draw.draw(Layer.floor, detailedPerf ? this::drawFloorProfiled : blocks.floor::drawFloor);
         Draw.draw(Layer.block - 1, blocks::drawShadows);
         Draw.draw(Layer.block - 0.09f, () -> {
             blocks.floor.beginDraw();
@@ -443,9 +446,13 @@ public class Renderer implements ApplicationListener{
         }
 
         Events.fire(Trigger.drawOver);
+        perfT0 = detailedPerf ? Time.nanos() : 0L;
         blocks.drawBlocks();
+        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_BLOCK_DRAW, Time.timeSinceNanos(perfT0));
 
+        perfT0 = detailedPerf ? Time.nanos() : 0L;
         drawCuller.drawVisible(Groups.draw);
+        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_ENTITIES, Time.timeSinceNanos(perfT0));
 
         if(settings.getBool("drawhitboxes")){
             DebugCollisionRenderer.draw();
@@ -455,10 +462,18 @@ public class Renderer implements ApplicationListener{
         }
 
         Draw.reset();
+        perfT0 = detailedPerf ? Time.nanos() : 0L;
         Draw.flush();
+        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_FLUSH, Time.timeSinceNanos(perfT0));
         Draw.sort(false);
 
         Events.fire(Trigger.postDraw);
+    }
+
+    private void drawFloorProfiled(){
+        long t0 = Time.nanos();
+        blocks.floor.drawFloor();
+        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_FLOOR, Time.timeSinceNanos(t0));
     }
 
     protected void drawBackground(){
