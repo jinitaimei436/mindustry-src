@@ -300,6 +300,7 @@ public class Drill extends Block{
                     dumpBackoff = 0;
                 }else{
                     dumpBackoff--;
+                    LogicOptimizer.recordBackoffSkip();
                 }
             }
 

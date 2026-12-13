@@ -187,6 +187,7 @@ public class ItemModule extends BlockModule{
     }
 
     public @Nullable Item first(){
+        if(total <= 0) return null;
         for(int i = 0; i < items.length; i++){
             if(items[i] > 0){
                 return content.item(i);
@@ -196,6 +197,7 @@ public class ItemModule extends BlockModule{
     }
 
     public @Nullable Item take(){
+        if(total <= 0) return null;
         for(int i = 0; i < items.length; i++){
             int index = (i + takeRotation);
             if(index >= items.length) index -= items.length;

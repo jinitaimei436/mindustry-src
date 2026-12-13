@@ -42,6 +42,20 @@ public final class RenderOptimizationPolicy{
     /** Aggressive mode hides conveyor items and freezes belt scrolling at mid-far zoom. */
     public static final float AGGRESSIVE_CONVEYOR_ITEM_MIN_SCALE = 0.95f;
 
+    /** Bridge arrow & connector detail zoom thresholds (Standard: full vanilla when zoomed in, simplified when zoomed out). */
+    public static final float STANDARD_BRIDGE_ARROW_MIN_SCALE = 1.8f;
+    public static final float AGGRESSIVE_BRIDGE_ARROW_MIN_SCALE = 2.4f;
+    public static final float STANDARD_BRIDGE_DETAIL_MIN_SCALE = 1.5f;
+    public static final float AGGRESSIVE_BRIDGE_DETAIL_MIN_SCALE = 2.2f;
+
+    /** Power laser end-cap zoom thresholds (collapses 3-primitive laser into 1 continuous line when zoomed out). */
+    public static final float STANDARD_POWER_LASER_CAPS_MIN_SCALE = 1.6f;
+    public static final float AGGRESSIVE_POWER_LASER_CAPS_MIN_SCALE = 2.2f;
+
+    /** Projector (mend / overdrive) animated line-border zoom thresholds. */
+    public static final float STANDARD_PROJECTOR_LINES_MIN_SCALE = 1.5f;
+    public static final float AGGRESSIVE_PROJECTOR_LINES_MIN_SCALE = 2.2f;
+
     /** Light budget constants (static blocks have a lower cap so units/bullets always retain headroom). */
     public static final int STANDARD_MAX_BLOCK_CIRCLE_LIGHTS = 220;
     public static final int STANDARD_MAX_CIRCLE_LIGHTS = 320;
@@ -140,6 +154,49 @@ public final class RenderOptimizationPolicy{
 
     public static boolean shouldDrawPowerLasers(int mode, boolean lod2, boolean highDensity){
         if(clampMode(mode) != MODE_AGGRESSIVE) return true;
+        return lod2 && !highDensity;
+    }
+
+    public static boolean shouldDrawPowerLaserCaps(int mode, float zoomScale, boolean highDensity){
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return true;
+        if(m == MODE_STANDARD) return zoomScale >= STANDARD_POWER_LASER_CAPS_MIN_SCALE;
+        return !highDensity && zoomScale >= AGGRESSIVE_POWER_LASER_CAPS_MIN_SCALE;
+    }
+
+    public static boolean shouldDrawBridgeSpan(int mode, boolean lod2, boolean highDensity){
+        if(clampMode(mode) != MODE_AGGRESSIVE) return true;
+        return lod2 && !highDensity;
+    }
+
+    public static boolean shouldDrawBridgeEndCaps(int mode, float zoomScale, boolean highDensity){
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return true;
+        if(m == MODE_STANDARD) return zoomScale >= STANDARD_BRIDGE_DETAIL_MIN_SCALE;
+        return !highDensity && zoomScale >= AGGRESSIVE_BRIDGE_DETAIL_MIN_SCALE;
+    }
+
+    public static boolean shouldDrawBridgeArrows(int mode, float zoomScale, boolean lod1, boolean highDensity){
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return lod1;
+        if(m == MODE_STANDARD) return lod1 && zoomScale >= STANDARD_BRIDGE_ARROW_MIN_SCALE;
+        return lod1 && !highDensity && zoomScale >= AGGRESSIVE_BRIDGE_ARROW_MIN_SCALE;
+    }
+
+    public static boolean shouldDrawProjectorOverlay(int mode, boolean lod2, boolean highDensity){
+        if(clampMode(mode) != MODE_AGGRESSIVE) return lod2;
+        return lod2 && !highDensity;
+    }
+
+    public static boolean shouldDrawProjectorLines(int mode, float zoomScale, boolean lod2, boolean highDensity){
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return lod2;
+        if(m == MODE_STANDARD) return lod2 && zoomScale >= STANDARD_PROJECTOR_LINES_MIN_SCALE;
+        return lod2 && !highDensity && zoomScale >= AGGRESSIVE_PROJECTOR_LINES_MIN_SCALE;
+    }
+
+    public static boolean shouldDrawBlockStatus(int mode, boolean lod2, boolean highDensity){
+        if(clampMode(mode) != MODE_AGGRESSIVE) return lod2;
         return lod2 && !highDensity;
     }
 

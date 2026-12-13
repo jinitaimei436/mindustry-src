@@ -245,60 +245,38 @@ public class ControlPathfinder implements Runnable{
             final ControlPathfinder cp = controlPath;
             if(cp == null) return;
 
-            if(StateOptimizer.shouldUseZeroGcPathCleanup()){
-                if(cp.unitRequests.size > 0){
-                    expiredUnits.clear();
-                    for(var req : cp.unitRequests.values()){
-                        //skipped N update -> drop it
-                        if(req.lastUpdateId <= state.updateId - 10 || !req.unit.isAdded()){
-                            req.invalidated = true;
-                            final PathRequest toRemove = req;
-                            cp.queue.post(() -> cp.threadPathRequests.remove(toRemove));
-                            expiredUnits.add(req.unit);
-                        }
+            if(cp.unitRequests.size > 0){
+                expiredUnits.clear();
+                for(var req : cp.unitRequests.values()){
+                    //skipped N update -> drop it
+                    if(req.lastUpdateId <= state.updateId - 10 || !req.unit.isAdded()){
+                        req.invalidated = true;
+                        final PathRequest toRemove = req;
+                        cp.queue.post(() -> cp.threadPathRequests.remove(toRemove));
+                        expiredUnits.add(req.unit);
                     }
-                    for(int i = 0; i < expiredUnits.size; i++){
-                        cp.unitRequests.remove(expiredUnits.get(i));
-                    }
-                    expiredUnits.clear();
                 }
-
-                if(cp.fieldList.size > 0){
-                    expiredFields.clear();
-                    for(int i = 0; i < cp.fieldList.size; i++){
-                        var field = cp.fieldList.get(i);
-                        //skipped N update -> drop it
-                        if(field.lastUpdateId <= state.updateId - 30){
-                            final long mapKey = field.mapKey;
-                            cp.queue.post(() -> cp.fields.remove(mapKey));
-                            expiredFields.add(field);
-                        }
-                    }
-                    for(int i = 0; i < expiredFields.size; i++){
-                        cp.fieldList.remove(expiredFields.get(i));
-                    }
-                    expiredFields.clear();
+                for(int i = 0; i < expiredUnits.size; i++){
+                    cp.unitRequests.remove(expiredUnits.get(i));
                 }
-                return;
+                expiredUnits.clear();
             }
 
-            for(var req : controlPath.unitRequests.values()){
-                //skipped N update -> drop it
-                if(req.lastUpdateId <= state.updateId - 10 || !req.unit.isAdded()){
-                    req.invalidated = true;
-                    //concurrent modification!
-                    controlPath.queue.post(() -> controlPath.threadPathRequests.remove(req));
-                    Time.run(0f, () -> controlPath.unitRequests.remove(req.unit));
+            if(cp.fieldList.size > 0){
+                expiredFields.clear();
+                for(int i = 0; i < cp.fieldList.size; i++){
+                    var field = cp.fieldList.get(i);
+                    //skipped N update -> drop it
+                    if(field.lastUpdateId <= state.updateId - 30){
+                        final long mapKey = field.mapKey;
+                        cp.queue.post(() -> cp.fields.remove(mapKey));
+                        expiredFields.add(field);
+                    }
                 }
-            }
-
-            for(var field : controlPath.fieldList){
-                //skipped N update -> drop it
-                if(field.lastUpdateId <= state.updateId - 30){
-                    //make sure it's only modified on the main thread...? but what about calling get() on this thread??
-                    controlPath.queue.post(() -> controlPath.fields.remove(field.mapKey));
-                    Time.run(0f, () -> controlPath.fieldList.remove(field));
+                for(int i = 0; i < expiredFields.size; i++){
+                    cp.fieldList.remove(expiredFields.get(i));
                 }
+                expiredFields.clear();
             }
         });
 

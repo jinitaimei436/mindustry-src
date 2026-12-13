@@ -40,6 +40,9 @@ public class DrawMulti extends DrawBlock{
             && build.block.fullIcon != null
             && build.block.fullIcon.found()){
             Draw.rect(build.block.fullIcon, build.x, build.y, build.drawrot());
+            if(drawers.length > 1){
+                RenderOptimizer.recordSavedDraws(drawers.length - 1);
+            }
             return;
         }
         for(var draw : drawers){

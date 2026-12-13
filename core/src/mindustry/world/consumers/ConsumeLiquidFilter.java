@@ -63,15 +63,18 @@ public class ConsumeLiquidFilter extends ConsumeLiquidBase{
     }
 
     public @Nullable Liquid getConsumed(Building build){
-        if(filter.get(build.liquids.current()) && build.liquids.currentAmount() > 0){
-            return build.liquids.current();
+        if(!build.liquids.any()) return null;
+
+        Liquid cur = build.liquids.current();
+        if(build.liquids.currentAmount() > 0 && filter.get(cur)){
+            return cur;
         }
 
         var liqs = content.liquids();
 
         for(int i = 0; i < liqs.size; i++){
             var liq = liqs.get(i);
-            if(filter.get(liq) && build.liquids.get(liq) > 0){
+            if(build.liquids.get(liq) > 0 && filter.get(liq)){
                 return liq;
             }
         }

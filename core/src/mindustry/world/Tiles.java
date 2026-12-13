@@ -3,6 +3,7 @@ package mindustry.world;
 import arc.func.*;
 import arc.math.*;
 import arc.math.geom.*;
+import arc.struct.*;
 import arc.util.*;
 import mindustry.gen.*;
 
@@ -15,6 +16,8 @@ public class Tiles implements Iterable<Tile>{
     final Tile[] array;
     final Puddle[] puddles;
     final Fire[] fires;
+    private final IntSeq activeFireIndices = new IntSeq(false, 16);
+    private final IntIntMap fireSlotMap = new IntIntMap();
 
     @Nullable long[] tmpFloorState, tmpBlockState;
 
@@ -57,7 +60,35 @@ public class Tiles implements Iterable<Tile>{
     }
 
     public void setFire(int pos, Fire f){
+        Fire prev = fires[pos];
         fires[pos] = f;
+        if(f != null){
+            if(prev == null){
+                int slot = activeFireIndices.size;
+                activeFireIndices.add(pos);
+                fireSlotMap.put(pos, slot);
+            }
+        }else if(prev != null){
+            int slot = fireSlotMap.get(pos, -1);
+            if(slot >= 0){
+                fireSlotMap.remove(pos);
+                int lastSlot = activeFireIndices.size - 1;
+                if(slot < lastSlot){
+                    int movedPos = activeFireIndices.items[lastSlot];
+                    activeFireIndices.items[slot] = movedPos;
+                    fireSlotMap.put(movedPos, slot);
+                }
+                activeFireIndices.size = lastSlot;
+            }
+        }
+    }
+
+    public int activeFireCount(){
+        return activeFireIndices.size;
+    }
+
+    public IntSeq activeFireIndices(){
+        return activeFireIndices;
     }
 
     public void each(Intc2 cons){

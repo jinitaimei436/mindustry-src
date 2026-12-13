@@ -34,6 +34,15 @@ public class RenderOptimizationPolicyTests{
         assertTrue(RenderOptimizationPolicy.shouldDrawConveyorItems(off, 0.1f, true));
         assertTrue(RenderOptimizationPolicy.shouldAnimateConveyorBelt(off, 0.1f, true));
         assertTrue(RenderOptimizationPolicy.shouldDrawPowerLasers(off, false, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawPowerLaserCaps(off, 0.2f, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeSpan(off, false, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(off, 0.2f, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeArrows(off, 0.2f, true, true));
+        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeArrows(off, 2.5f, false, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawProjectorOverlay(off, true, true));
+        assertFalse(RenderOptimizationPolicy.shouldDrawProjectorOverlay(off, false, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawProjectorLines(off, 0.2f, true, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBlockStatus(off, true, true));
         assertFalse(RenderOptimizationPolicy.shouldSimplifyMultiDraw(off, false, true));
         assertTrue(RenderOptimizationPolicy.shouldDrawBlockCracks(off, false, true));
         assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(off, 10f, 0.1f, 9999, false, true));
@@ -166,5 +175,55 @@ public class RenderOptimizationPolicyTests{
         // Aggressive mode drops tiny decorative sparks when zoomed out (!lod2)
         assertFalse(table.shouldAllowEffect(agg, 77, 800f, 800f, 20f, 40f, false, false, 10, 300f, false, false));
         assertTrue(table.shouldAllowEffect(agg, 77, 800f, 800f, 20f, 40f, false, false, 10, 300f, true, false));
+    }
+
+    @Test
+    void phase4TieredBatchReductionRespectsZoomAndMode(){
+        int std = RenderOptimizationPolicy.MODE_STANDARD;
+        int agg = RenderOptimizationPolicy.MODE_AGGRESSIVE;
+
+        // Standard mode zoomed IN (>= 1.8f): preserves 100% vanilla bridge, power laser, and projector details.
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeSpan(std, true, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(std, 1.8f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeArrows(std, 1.8f, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawPowerLaserCaps(std, 1.8f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawProjectorOverlay(std, true, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawProjectorLines(std, 1.8f, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBlockStatus(std, true, true));
+
+        // Standard mode zoomed OUT (~1.1f mega-base view): hides arrows, end-caps, and pulsing projector squares,
+        // while still keeping bridge lines, power lines, projector top glow, and status dots visible.
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeSpan(std, false, true));
+        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(std, 1.1f, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeArrows(std, 1.1f, true, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawPowerLaserCaps(std, 1.1f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawProjectorOverlay(std, true, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawProjectorLines(std, 1.1f, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBlockStatus(std, true, false));
+
+        // Aggressive mode triggers simplification earlier and hides heavy overlays under !lod2 or highDensity.
+        assertTrue(RenderOptimizationPolicy.AGGRESSIVE_BRIDGE_ARROW_MIN_SCALE > RenderOptimizationPolicy.STANDARD_BRIDGE_ARROW_MIN_SCALE);
+        assertTrue(RenderOptimizationPolicy.AGGRESSIVE_BRIDGE_DETAIL_MIN_SCALE > RenderOptimizationPolicy.STANDARD_BRIDGE_DETAIL_MIN_SCALE);
+        assertTrue(RenderOptimizationPolicy.AGGRESSIVE_POWER_LASER_CAPS_MIN_SCALE > RenderOptimizationPolicy.STANDARD_POWER_LASER_CAPS_MIN_SCALE);
+        assertTrue(RenderOptimizationPolicy.AGGRESSIVE_PROJECTOR_LINES_MIN_SCALE > RenderOptimizationPolicy.STANDARD_PROJECTOR_LINES_MIN_SCALE);
+
+        // Close zoom & low density in Aggressive mode keeps full detail.
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeSpan(agg, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(agg, 2.5f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeArrows(agg, 2.5f, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawPowerLaserCaps(agg, 2.5f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawProjectorOverlay(agg, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawProjectorLines(agg, 2.5f, true, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBlockStatus(agg, true, false));
+
+        // Far zoom (!lod2) or high-density mega-base in Aggressive mode drops heavy overlays.
+        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeSpan(agg, false, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeSpan(agg, true, true));
+        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(agg, 2.0f, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeArrows(agg, 2.0f, true, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawPowerLaserCaps(agg, 2.0f, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawProjectorOverlay(agg, true, true));
+        assertFalse(RenderOptimizationPolicy.shouldDrawProjectorLines(agg, 2.5f, true, true));
+        assertFalse(RenderOptimizationPolicy.shouldDrawBlockStatus(agg, true, true));
     }
 }

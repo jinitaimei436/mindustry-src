@@ -127,7 +127,6 @@ public class NetClient implements ApplicationListener{
         net.handleClient(Disconnect.class, packet -> {
             MultiSectorCoordinator.get().reset();
             LogicOptimizer.onSessionReset();
-            StateOptimizer.onSessionReset();
             ParallelFrameScheduler.onSessionReset();
             if(quietReset) return;
 
@@ -223,7 +222,6 @@ public class NetClient implements ApplicationListener{
 
         MultiSectorCoordinator.get().init();
         LogicOptimizer.registerClientNet(this);
-        StateOptimizer.registerClientNet(this);
     }
 
     public void addPacketHandler(String type, Cons<String> handler){
@@ -736,7 +734,6 @@ public class NetClient implements ApplicationListener{
         Core.app.post(() -> {
             Call.connectConfirm();
             LogicOptimizer.reportLocalModeToServer();
-            StateOptimizer.reportLocalModeToServer();
         });
         Time.runTask(40f, platform::updateRPC);
         Core.app.post(ui.loadfrag::hide);
@@ -770,7 +767,6 @@ public class NetClient implements ApplicationListener{
         net.disconnect();
         MultiSectorCoordinator.get().reset();
         LogicOptimizer.onSessionReset();
-        StateOptimizer.onSessionReset();
         ParallelFrameScheduler.onSessionReset();
     }
 
@@ -781,7 +777,6 @@ public class NetClient implements ApplicationListener{
         net.disconnect();
         MultiSectorCoordinator.get().reset();
         LogicOptimizer.onSessionReset();
-        StateOptimizer.onSessionReset();
         ParallelFrameScheduler.onSessionReset();
     }
 

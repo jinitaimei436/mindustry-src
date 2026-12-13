@@ -4,7 +4,6 @@ import arc.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.core.LogicOptimizationPolicy.*;
-import mindustry.core.parallel.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
@@ -21,8 +20,7 @@ import static mindustry.Vars.*;
  *   <li>Persisted local preference ({@link #SETTING_MODE}, default {@code MODE_OFF}).</li>
  *   <li>Multiplayer session-wide max-mode arbitration via native reliable string packets
  *       (effective mode = max of host and all connected peers).</li>
- *   <li>Zero-GC 16x16 coarse spatial presence grid for 100% equivalent turret/mender short-circuits,
- *       with optional Render-Overlap background rebuilds when parallel acceleration is enabled.</li>
+ *   <li>Zero-GC 16x16 coarse spatial presence grid for 100% equivalent turret/mender short-circuits.</li>
  * </ul>
  */
 public final class LogicOptimizer{
@@ -34,7 +32,8 @@ public final class LogicOptimizer{
 
     private static final CoarsePresenceGrid presenceGrid = new CoarsePresenceGrid();
     private static final MultiplayerModeArbiter arbiter = new MultiplayerModeArbiter();
-    private static final AsyncWriteThroughBuffer asyncWriteThrough = new AsyncWriteThroughBuffer();
+
+    private static final int DEFAULT_BUILDING_GRID_REBUILD_CHUNKS = 4;
 
     private static boolean eventsInitialized = false;
     private static boolean clientNetRegistered = false;
@@ -59,46 +58,9 @@ public final class LogicOptimizer{
     private static int buildingChunkBudget = 256;
     private static final Seq<TeamData> buildingChunkTeams = new Seq<>(false);
 
-    // Render-Overlap async coarse grid rebuild state (zero-GC pre-allocated task).
-    private static boolean wantAsyncUnitRebuild = false;
-    private static boolean wantAsyncBuildingRebuild = false;
-    private static boolean asyncUnitInFlight = false;
-    private static boolean asyncBuildingInFlight = false;
-    private static boolean asyncJobRunUnits = false;
-    private static boolean asyncJobRunBuildings = false;
-    private static volatile boolean asyncUnitDone = false;
-    private static volatile boolean asyncBuildingDone = false;
-    private static boolean forceSyncNextUnitTick = false;
-    private static boolean forceSyncNextBuildingTick = false;
-    private static ParallelWorldSnapshotData activeSnapshotData = null;
-
-    private static final Runnable asyncCoarseGridTask = new Runnable(){
-        @Override
-        public void run(){
-            ParallelWorldSnapshotData snap = activeSnapshotData;
-            if(snap == null) return;
-            if(asyncJobRunUnits && snap.hasUnits){
-                asyncUnitDone = presenceGrid.buildAsyncUnitStaging(
-                    snap.unitTeams,
-                    snap.unitX,
-                    snap.unitY,
-                    snap.unitFlags,
-                    snap.unitCount,
-                    ParallelWorldSnapshotData.FLAG_UNIT_GROUNDED
-                );
-            }
-            if(asyncJobRunBuildings && snap.hasBuildings){
-                asyncBuildingDone = presenceGrid.buildAsyncBuildingStaging(
-                    snap.buildingTeams,
-                    snap.buildingTileX,
-                    snap.buildingTileY,
-                    snap.buildingFlags,
-                    snap.buildingCount,
-                    ParallelWorldSnapshotData.FLAG_BUILD_DAMAGED
-                );
-            }
-        }
-    };
+    // Per-frame building backoff skip telemetry (read by PerformanceFragment).
+    private static int currentFrameBackoffSkips = 0;
+    private static int lastFrameBackoffSkips = 0;
 
     private LogicOptimizer(){
     }
@@ -109,13 +71,6 @@ public final class LogicOptimizer{
         eventsInitialized = true;
 
         reloadLocalModeFromSettings();
-
-        ParallelFrameScheduler.registerDrainHook(new Runnable(){
-            @Override
-            public void run(){
-                clearAsyncState();
-            }
-        });
 
         Events.on(WorldLoadEvent.class, e -> {
             resetGridState();
@@ -138,24 +93,15 @@ public final class LogicOptimizer{
             if(!e.breaking && e.team != null){
                 boolean damaged = e.tile.build != null && e.tile.build.damaged();
                 presenceGrid.markBuilding(e.team.id, e.tile.x, e.tile.y, damaged);
-                if(asyncBuildingInFlight){
-                    asyncWriteThrough.recordBuilding(e.team.id, e.tile.x, e.tile.y, damaged);
-                }
             }else{
                 // Debounced refresh so cleared areas short-circuit soon without per-frame rescans.
                 buildingRefreshDirty = true;
-                if(asyncBuildingInFlight){
-                    asyncWriteThrough.markBuildingDirtyDuringAsync();
-                }
             }
         });
 
         Events.on(BlockDestroyEvent.class, e -> {
             if(!isEnabled()) return;
             buildingRefreshDirty = true;
-            if(asyncBuildingInFlight){
-                asyncWriteThrough.markBuildingDirtyDuringAsync();
-            }
         });
 
         Events.on(PlayerJoin.class, e -> {
@@ -313,12 +259,12 @@ public final class LogicOptimizer{
     public static void updateTick(){
         int mode = getMode();
         if(mode == LogicOptimizationPolicy.MODE_OFF){
-            if(asyncUnitInFlight || asyncBuildingInFlight){
-                ParallelFrameScheduler.awaitOverlapWave();
-            }
-            clearAsyncState();
+            lastFrameBackoffSkips = 0;
+            currentFrameBackoffSkips = 0;
             return;
         }
+        lastFrameBackoffSkips = currentFrameBackoffSkips;
+        currentFrameBackoffSkips = 0;
         if(world == null || world.isInvalidMap()) return;
 
         int w = world.width();
@@ -326,10 +272,6 @@ public final class LogicOptimizer{
         if(w <= 0 || h <= 0) return;
 
         if(w != lastWorldW || h != lastWorldH){
-            if(asyncUnitInFlight || asyncBuildingInFlight){
-                ParallelFrameScheduler.awaitOverlapWave();
-            }
-            clearAsyncState();
             lastWorldW = w;
             lastWorldH = h;
             presenceGrid.resize(w, h);
@@ -341,167 +283,49 @@ public final class LogicOptimizer{
             buildingChunkTeams.clear();
         }
 
-        // Commit any completed Render-Overlap async coarse grid rebuilds first
-        // (Logic.update() already executed ParallelFrameScheduler.awaitOverlapWave()).
-        commitCompletedAsyncRebuilds(mode);
-
         unitRefreshTicks++;
         buildingRefreshTicks++;
 
-        boolean allowAsync = shouldUseAsyncCoarseGrid();
-
         int unitInterval = LogicOptimizationPolicy.getUnitGridRefreshIntervalTicks(mode);
-        if(!presenceGrid.isUnitDataReady()){
+        if(!presenceGrid.isUnitDataReady() || (unitInterval > 0 && unitRefreshTicks >= unitInterval)){
             refreshUnits();
             unitRefreshTicks = 0;
-            wantAsyncUnitRebuild = false;
-            forceSyncNextUnitTick = false;
-        }else if(unitInterval > 0 && unitRefreshTicks >= unitInterval){
-            if(allowAsync && !forceSyncNextUnitTick){
-                wantAsyncUnitRebuild = true;
-            }else{
-                refreshUnits();
-                unitRefreshTicks = 0;
-                wantAsyncUnitRebuild = false;
-                forceSyncNextUnitTick = false;
-            }
         }
 
         int buildInterval = LogicOptimizationPolicy.getBuildingGridRefreshIntervalTicks(mode);
         int minDirtyInterval = LogicOptimizationPolicy.getMinDirtyBuildingRefreshTicks(mode);
-        int rebuildChunks = StateOptimizer.getBuildingGridRebuildChunks();
 
         if(!presenceGrid.isBuildingDataReady()){
             refreshBuildings();
             buildingRefreshTicks = 0;
             buildingRefreshDirty = false;
             buildingChunkActive = false;
-            wantAsyncBuildingRebuild = false;
-            forceSyncNextBuildingTick = false;
         }else if(buildingChunkActive){
-            if(allowAsync && !forceSyncNextBuildingTick){
-                cancelChunkedBuildingRebuild();
-                wantAsyncBuildingRebuild = true;
-            }else if(rebuildChunks <= 1){
-                refreshBuildings();
-                buildingRefreshTicks = 0;
-                buildingRefreshDirty = false;
-                buildingChunkActive = false;
-                buildingChunkTeams.clear();
-            }else{
-                stepChunkedBuildingRebuild();
-            }
+            stepChunkedBuildingRebuild();
         }else if((buildInterval > 0 && buildingRefreshTicks >= buildInterval)
             || (buildingRefreshDirty && minDirtyInterval > 0 && buildingRefreshTicks >= minDirtyInterval)){
-            if(allowAsync && !forceSyncNextBuildingTick){
-                wantAsyncBuildingRebuild = true;
-            }else if(rebuildChunks > 1){
-                beginChunkedBuildingRebuild(rebuildChunks);
-                stepChunkedBuildingRebuild();
-                forceSyncNextBuildingTick = false;
-            }else{
-                refreshBuildings();
-                buildingRefreshTicks = 0;
-                buildingRefreshDirty = false;
-                forceSyncNextBuildingTick = false;
-            }
+            beginChunkedBuildingRebuild(DEFAULT_BUILDING_GRID_REBUILD_CHUNKS);
+            stepChunkedBuildingRebuild();
         }
-    }
-
-    /** Returns true if an async Render-Overlap unit grid rebuild should be dispatched at frame end. */
-    public static boolean wantsAsyncUnitRebuild(){
-        return wantAsyncUnitRebuild && !asyncUnitInFlight && isEnabled() && shouldUseAsyncCoarseGrid();
-    }
-
-    /** Returns true if an async Render-Overlap building grid rebuild should be dispatched at frame end. */
-    public static boolean wantsAsyncBuildingRebuild(){
-        return wantAsyncBuildingRebuild && !asyncBuildingInFlight && isEnabled() && shouldUseAsyncCoarseGrid();
-    }
-
-    /**
-     * Submits the Render-Overlap async coarse presence grid rebuild using the frame-end snapshot.
-     * Called from {@code Logic.update()} after {@code updateEntities()} and {@code checkGameState()}.
-     */
-    public static boolean submitAsyncRebuild(@Nullable ParallelWorldSnapshotData snapshot){
-        boolean runUnits = wantsAsyncUnitRebuild() && snapshot != null && snapshot.hasUnits;
-        boolean runBuildings = wantsAsyncBuildingRebuild() && snapshot != null && snapshot.hasBuildings;
-        wantAsyncUnitRebuild = false;
-        wantAsyncBuildingRebuild = false;
-
-        if(!runUnits && !runBuildings) return false;
-        if(snapshot.worldTilesW != lastWorldW || snapshot.worldTilesH != lastWorldH){
-            return false;
-        }
-
-        // Keep synchronous staging inactive while worker owns next* arrays exclusively.
-        presenceGrid.cancelUnitRebuild();
-        if(buildingChunkActive){
-            cancelChunkedBuildingRebuild();
-        }else{
-            presenceGrid.cancelBuildingRebuild();
-        }
-
-        activeSnapshotData = snapshot;
-        asyncJobRunUnits = runUnits;
-        asyncJobRunBuildings = runBuildings;
-        asyncUnitDone = false;
-        asyncBuildingDone = false;
-        if(runUnits) asyncWriteThrough.clearUnits();
-        if(runBuildings) asyncWriteThrough.clearBuildings();
-
-        asyncUnitInFlight = runUnits;
-        asyncBuildingInFlight = runBuildings;
-
-        boolean submitted = ParallelFrameScheduler.submitOverlapTask(
-            ParallelConfigPolicy.SUBSYSTEM_COARSE_GRID,
-            asyncCoarseGridTask
-        );
-        if(!submitted){
-            asyncUnitInFlight = false;
-            asyncBuildingInFlight = false;
-            asyncJobRunUnits = false;
-            asyncJobRunBuildings = false;
-            activeSnapshotData = null;
-            asyncWriteThrough.clearAll();
-            if(runUnits) forceSyncNextUnitTick = true;
-            if(runBuildings) forceSyncNextBuildingTick = true;
-        }
-        return submitted;
     }
 
     public static void markUnit(@Nullable Unit unit){
         if(unit == null || unit.dead() || unit.team == null || !isEnabled()) return;
         if(lastWorldW <= 0 || lastWorldH <= 0) return;
-        boolean grounded = unit.isGrounded();
-        presenceGrid.markUnit(unit.team.id, unit.x, unit.y, grounded);
-        if(asyncUnitInFlight){
-            asyncWriteThrough.recordUnit(unit.team.id, unit.x, unit.y, grounded);
-        }
+        presenceGrid.markUnit(unit.team.id, unit.x, unit.y, unit.isGrounded());
     }
 
     public static void markBuildingDamaged(@Nullable Building build){
         if(build == null || build.team == null || !isEnabled()) return;
         if(lastWorldW <= 0 || lastWorldH <= 0) return;
-        int tx = build.tileX();
-        int ty = build.tileY();
-        presenceGrid.markBuildingDamaged(build.team.id, tx, ty);
-        if(asyncBuildingInFlight){
-            asyncWriteThrough.recordBuilding(build.team.id, tx, ty, true);
-        }
+        presenceGrid.markBuildingDamaged(build.team.id, build.tileX(), build.tileY());
     }
 
     public static void markBuildingTeamChanged(@Nullable Building build){
         if(build == null || build.team == null || !isEnabled()) return;
         if(lastWorldW <= 0 || lastWorldH <= 0) return;
-        int tx = build.tileX();
-        int ty = build.tileY();
-        boolean damaged = build.damaged();
-        presenceGrid.markBuilding(build.team.id, tx, ty, damaged);
+        presenceGrid.markBuilding(build.team.id, build.tileX(), build.tileY(), build.damaged());
         buildingRefreshDirty = true;
-        if(asyncBuildingInFlight){
-            asyncWriteThrough.recordBuilding(build.team.id, tx, ty, damaged);
-            asyncWriteThrough.markBuildingDirtyDuringAsync();
-        }
     }
 
     /**
@@ -522,13 +346,7 @@ public final class LogicOptimizer{
     public static void onBuildingIndexed(@Nullable Building build){
         if(build == null || build.dead() || build.team == null || !isEnabled()) return;
         if(lastWorldW <= 0 || lastWorldH <= 0) return;
-        int tx = build.tileX();
-        int ty = build.tileY();
-        boolean damaged = build.damaged();
-        presenceGrid.markBuilding(build.team.id, tx, ty, damaged);
-        if(asyncBuildingInFlight){
-            asyncWriteThrough.recordBuilding(build.team.id, tx, ty, damaged);
-        }
+        presenceGrid.markBuilding(build.team.id, build.tileX(), build.tileY(), build.damaged());
     }
 
     // ---- Policy queries for hot building loops ----
@@ -543,6 +361,30 @@ public final class LogicOptimizer{
 
     public static int getBlockedDumpBackoffFrames(){
         return LogicOptimizationPolicy.getBlockedDumpBackoffFrames(getMode());
+    }
+
+    public static int getIdleUnloaderBackoffFrames(){
+        return LogicOptimizationPolicy.getIdleUnloaderBackoffFrames(getMode());
+    }
+
+    public static int getIdleBridgeBackoffFrames(){
+        return LogicOptimizationPolicy.getIdleBridgeBackoffFrames(getMode());
+    }
+
+    public static int getIdleMendBackoffFrames(){
+        return LogicOptimizationPolicy.getIdleMendBackoffFrames(getMode());
+    }
+
+    public static int getIdleTurretBackoffFrames(){
+        return LogicOptimizationPolicy.getIdleTurretBackoffFrames(getMode());
+    }
+
+    public static void recordBackoffSkip(){
+        currentFrameBackoffSkips++;
+    }
+
+    public static int getLastFrameBackoffSkips(){
+        return lastFrameBackoffSkips;
     }
 
     public static boolean shouldSkipCooledIdleCrafterWork(){
@@ -681,86 +523,7 @@ public final class LogicOptimizer{
         }
     }
 
-    private static boolean shouldUseAsyncCoarseGrid(){
-        return ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_COARSE_GRID)
-            && ParallelFrameScheduler.getOverlapWorkerCount() > 0;
-    }
-
-    private static void commitCompletedAsyncRebuilds(int mode){
-        if(asyncUnitInFlight){
-            boolean done = asyncUnitDone;
-            asyncUnitInFlight = false;
-            asyncUnitDone = false;
-            asyncJobRunUnits = false;
-            if(done && !asyncWriteThrough.isUnitOverflow()){
-                presenceGrid.commitAsyncUnitStaging();
-                asyncWriteThrough.replayUnits(presenceGrid);
-                unitRefreshTicks = 0;
-                forceSyncNextUnitTick = false;
-            }else{
-                // On worker failure OR write-through overflow (>128 units spawned during overlap window,
-                // e.g. large runWave()), keep the live buffer (which already received every markUnit call)
-                // and force an immediate synchronous refresh this tick so zero false negatives occur.
-                asyncWriteThrough.clearUnits();
-                int unitInterval = LogicOptimizationPolicy.getUnitGridRefreshIntervalTicks(mode);
-                if(unitRefreshTicks < unitInterval) unitRefreshTicks = unitInterval;
-                forceSyncNextUnitTick = true;
-            }
-        }
-
-        if(asyncBuildingInFlight){
-            boolean done = asyncBuildingDone;
-            asyncBuildingInFlight = false;
-            asyncBuildingDone = false;
-            asyncJobRunBuildings = false;
-            if(done && !asyncWriteThrough.isBuildingOverflow()){
-                presenceGrid.commitAsyncBuildingStaging();
-                boolean needsFollowUp = asyncWriteThrough.replayBuildings(presenceGrid);
-                buildingRefreshTicks = 0;
-                buildingRefreshDirty = needsFollowUp;
-                forceSyncNextBuildingTick = false;
-            }else{
-                // Preserve live buffer on failure/overflow (>128 building mutations during overlap)
-                // and schedule an immediate clean refresh without dropping any newly marked buildings.
-                asyncWriteThrough.clearBuildings();
-                int buildInterval = LogicOptimizationPolicy.getBuildingGridRefreshIntervalTicks(mode);
-                if(buildingRefreshTicks < buildInterval) buildingRefreshTicks = buildInterval;
-                buildingRefreshDirty = true;
-                forceSyncNextBuildingTick = true;
-            }
-        }
-
-        activeSnapshotData = null;
-    }
-
-    private static void cancelChunkedBuildingRebuild(){
-        buildingChunkActive = false;
-        buildingChunkTeamIdx = 0;
-        buildingChunkBuildIdx = 0;
-        buildingChunkTeams.clear();
-        presenceGrid.cancelBuildingRebuild();
-    }
-
-    private static void clearAsyncState(){
-        wantAsyncUnitRebuild = false;
-        wantAsyncBuildingRebuild = false;
-        asyncUnitInFlight = false;
-        asyncBuildingInFlight = false;
-        asyncJobRunUnits = false;
-        asyncJobRunBuildings = false;
-        asyncUnitDone = false;
-        asyncBuildingDone = false;
-        forceSyncNextUnitTick = false;
-        forceSyncNextBuildingTick = false;
-        activeSnapshotData = null;
-        asyncWriteThrough.clearAll();
-    }
-
     private static void resetGridState(){
-        if(asyncUnitInFlight || asyncBuildingInFlight){
-            ParallelFrameScheduler.awaitOverlapWave();
-        }
-        clearAsyncState();
         lastWorldW = -1;
         lastWorldH = -1;
         unitRefreshTicks = 0;
@@ -770,14 +533,12 @@ public final class LogicOptimizer{
         buildingChunkTeamIdx = 0;
         buildingChunkBuildIdx = 0;
         buildingChunkTeams.clear();
+        currentFrameBackoffSkips = 0;
+        lastFrameBackoffSkips = 0;
         presenceGrid.clearAll();
     }
 
     private static void invalidateGridForModeSwitch(){
-        if(asyncUnitInFlight || asyncBuildingInFlight){
-            ParallelFrameScheduler.awaitOverlapWave();
-        }
-        clearAsyncState();
         unitRefreshTicks = Integer.MAX_VALUE / 2;
         buildingRefreshTicks = Integer.MAX_VALUE / 2;
         buildingRefreshDirty = false;

@@ -360,6 +360,7 @@ public class GenericCrafter extends Block{
                         dumpBackoff = 0;
                     }else{
                         dumpBackoff--;
+                        LogicOptimizer.recordBackoffSkip();
                     }
                 }
                 if(dumpBackoff <= 0 && timer(timerDump, dumpTime / timeScale)){

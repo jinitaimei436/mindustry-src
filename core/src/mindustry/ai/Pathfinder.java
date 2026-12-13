@@ -191,7 +191,7 @@ public class Pathfinder implements Runnable{
             if(!needsRefresh) return;
 
             long now = Time.millis();
-            if(now - lastRefreshTime < StateOptimizer.getPathfinderRefreshIntervalMs()) return;
+            if(now - lastRefreshTime < 200L) return;
 
             lastRefreshTime = now;
             needsRefresh = false;

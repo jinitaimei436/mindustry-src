@@ -260,6 +260,7 @@ public class Conduit extends LiquidBlock implements Autotiler{
             if(stagnantBackoff > 0){
                 if(LogicOptimizer.isEnabled()){
                     stagnantBackoff--;
+                    LogicOptimizer.recordBackoffSkip();
                     return;
                 }
                 stagnantBackoff = 0;

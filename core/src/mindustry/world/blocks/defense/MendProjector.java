@@ -84,6 +84,8 @@ public class MendProjector extends Block{
 
     public class MendBuild extends Building implements Ranged{
         public float heat, charge = Mathf.random(reload), phaseHeat, smoothEfficiency;
+        private transient int mendBackoff;
+        private transient float lastMendEff = -1f;
 
         @Override
         public float range(){
@@ -92,6 +94,19 @@ public class MendProjector extends Block{
 
         @Override
         public void updateTile(){
+            if(mendBackoff > 0){
+                if(LogicOptimizer.isEnabled() && efficiency == lastMendEff && optionalEfficiency <= 0f && !isHealSuppressed()){
+                    float nextCharge = charge + heat * delta();
+                    if(nextCharge < reload){
+                        charge = nextCharge;
+                        mendBackoff--;
+                        LogicOptimizer.recordBackoffSkip();
+                        return;
+                    }
+                }
+                mendBackoff = 0;
+            }
+
             boolean canHeal = !checkSuppression();
 
             smoothEfficiency = Mathf.lerpDelta(smoothEfficiency, efficiency, 0.08f);
@@ -123,6 +138,17 @@ public class MendProjector extends Block{
                     }
                 }
             }
+
+            int backoff = LogicOptimizer.getIdleMendBackoffFrames();
+            if(backoff > 0 && canHeal && optionalEfficiency <= 0f && charge < reload){
+                float targetHeat = efficiency > 0f ? 1f : 0f;
+                if(Math.abs(smoothEfficiency - efficiency) <= 0.001f
+                    && Math.abs(heat - targetHeat) <= 0.001f
+                    && phaseHeat <= 0.001f){
+                    mendBackoff = backoff;
+                    lastMendEff = efficiency;
+                }
+            }
         }
 
         @Override
@@ -147,16 +173,28 @@ public class MendProjector extends Block{
 
         @Override
         public void draw(){
-            float f = 1f - (Time.time / 100f) % 1f;
-
-            if(!Lod.l2) return;
+            if(!RenderOptimizer.shouldDrawProjectorOverlay()){
+                if(Lod.l2) RenderOptimizer.recordSavedDraws(5);
+                return;
+            }
+            if(RenderOptimizer.isEnabled() && heat <= 0.001f){
+                RenderOptimizer.recordSavedDraws(5);
+                return;
+            }
 
             Draw.color(baseColor, phaseColor, phaseHeat);
             Draw.alpha(heat * Mathf.absin(Time.time, 50f / Mathf.PI2, 1f) * 0.5f * Lod.alpha2);
             Draw.rect(topRegion, x, y);
-            Draw.alpha(Lod.alpha2);
-            Lines.stroke((2f * f + 0.2f) * heat);
-            Lines.square(x, y, Math.min(1f + (1f - f) * size * tilesize / 2f, size * tilesize/2f));
+
+            if(RenderOptimizer.shouldDrawProjectorLines()){
+                float f = 1f - (Time.time / 100f) % 1f;
+                Draw.alpha(Lod.alpha2);
+                Lines.stroke((2f * f + 0.2f) * heat);
+                Lines.square(x, y, Math.min(1f + (1f - f) * size * tilesize / 2f, size * tilesize/2f));
+                Lines.stroke(1f);
+            }else{
+                RenderOptimizer.recordSavedDraws(4);
+            }
 
             Draw.reset();
         }
@@ -178,6 +216,8 @@ public class MendProjector extends Block{
             super.read(read, revision);
             heat = read.f();
             phaseHeat = read.f();
+            mendBackoff = 0;
+            lastMendEff = -1f;
         }
     }
 }

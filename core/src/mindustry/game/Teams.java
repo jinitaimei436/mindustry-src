@@ -9,8 +9,6 @@ import arc.util.*;
 import mindustry.*;
 import mindustry.ai.*;
 import mindustry.annotations.Annotations.*;
-import mindustry.core.*;
-import mindustry.core.parallel.*;
 import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.world.*;
@@ -25,51 +23,15 @@ import static mindustry.Vars.*;
 public class Teams{
     /** Maps team IDs to team data. */
     private TeamData[] map = new TeamData[256];
-    /** Compact set of team IDs that have ever held buildings, cores, units, players, or active status. */
-    private final StateOptimizationPolicy.CompactIdSet usedTeams = new StateOptimizationPolicy.CompactIdSet(256);
     /** Active teams. */
     public Seq<TeamData> active = new Seq<>();
     /** Teams with block or unit presence. */
     public Seq<TeamData> present = new Seq<>(TeamData.class);
     /** Current boss units. */
     public Seq<Unit> bosses = new Seq<>();
-    /** Reusable scratch list of teams that hold units this frame for parallel unitTree building. */
-    private final Seq<TeamData> parallelTreeTeams = new Seq<>(false, 8, TeamData.class);
-    private int[] parallelTreeUnitCounts = new int[16];
-    private final TeamTreeParallelPlanner parallelTreePlanner = new TeamTreeParallelPlanner();
-    private final ParallelExecutorEngine.IntSliceTask parallelTreeSliceTask = new ParallelExecutorEngine.IntSliceTask(){
-        @Override
-        public void run(int workerIdx, int startLane, int endLane){
-            for(int lane = startLane; lane < endLane; lane++){
-                int from = parallelTreePlanner.laneStart(lane);
-                int to = parallelTreePlanner.laneEnd(lane);
-                for(int k = from; k < to; k++){
-                    TeamData data = parallelTreeTeams.get(parallelTreePlanner.teamIndexAt(k));
-                    QuadTree<Unit> tree = data.unitTree;
-                    Seq<Unit> teamUnits = data.units;
-                    for(int j = 0, n = teamUnits.size; j < n; j++){
-                        tree.insert(teamUnits.get(j));
-                    }
-                }
-            }
-        }
-    };
-    private final Runnable parallelTreeFallbackTask = new Runnable(){
-        @Override
-        public void run(){
-            insertTeamTreesSerially(true);
-        }
-    };
 
     public Teams(){
         active.add(get(Team.crux));
-        markTeamUsed(Team.crux);
-    }
-
-    public void markTeamUsed(@Nullable Team team){
-        if(team != null){
-            usedTeams.add(team.id);
-        }
     }
 
     @Nullable
@@ -136,7 +98,6 @@ public class Teams{
         if(data != null){
             return data;
         }else{
-            markTeamUsed(team);
             return map[team.id] = new TeamData(team);
         }
     }
@@ -172,7 +133,6 @@ public class Teams{
 
     public void updateActive(Team team){
         TeamData data = get(team);
-        markTeamUsed(team);
         //register in active list if needed
         if(data.active() && !active.contains(data)){
             active.add(data);
@@ -182,7 +142,6 @@ public class Teams{
 
     public void registerCore(CoreBuild core){
         TeamData data = get(core.team);
-        markTeamUsed(core.team);
         //add core if not present
         if(!data.cores.contains(core)){
             data.cores.add(core);
@@ -221,117 +180,32 @@ public class Teams{
     public void updateTeamStats(){
         present.clear();
         bosses.clear();
-        parallelTreeTeams.clear();
-
-        int barrierWorkers = ParallelFrameScheduler.getBarrierWorkerCount();
-        boolean deferTreeInsert = TeamTreeParallelPlanner.shouldDeferBuild(Groups.unit.size(), barrierWorkers)
-            && ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_TEAM_TREES);
-
-        if(StateOptimizer.shouldOptimizeTeamStats()){
-            markTeamUsed(state.rules.defaultTeam);
-            markTeamUsed(state.rules.waveTeam);
-            for(int i = 0; i < active.size; i++){
-                TeamData activeData = active.get(i);
-                if(activeData != null) markTeamUsed(activeData.team);
-            }
-
-            int usedCount = usedTeams.size();
-            for(int idx = 0; idx < usedCount; idx++){
-                TeamData data = get(Team.all[usedTeams.get(idx)]);
-                resetTeamFrameStats(data);
-            }
-
-            int enemyCount = 0;
-            boolean countEnemies = !net.client();
-            Team waveTeam = state.rules.waveTeam;
-
-            for(Unit unit : Groups.unit){
-                if(unit.type == null) continue;
-                TeamData data = unit.team.data();
-                markTeamUsed(unit.team);
-                if(deferTreeInsert){
-                    if(data.units.isEmpty()){
-                        // Pre-initialize QuadTree on main thread to avoid lazy-init race in workers.
-                        data.tree();
-                        parallelTreeTeams.add(data);
-                    }
-                }else{
-                    data.tree().insert(unit);
-                }
-                data.units.add(unit);
-                data.presentFlag = true;
-
-                if(unit.team == waveTeam){
-                    if(unit.isBoss()){
-                        bosses.add(unit);
-                    }
-                    if(countEnemies && unit.isEnemy()){
-                        enemyCount++;
-                    }
-                }
-
-                if(data.unitsByType == null || data.unitsByType.length <= unit.type.id){
-                    data.unitsByType = new Seq[content.units().size];
-                }
-
-                if(data.unitsByType[unit.type.id] == null){
-                    data.unitsByType[unit.type.id] = new Seq<>();
-                }
-
-                data.unitsByType[unit.type.id].add(unit);
-
-                count(unit);
-            }
-
-            if(deferTreeInsert){
-                buildDeferredTeamTrees(barrierWorkers);
-            }
-
-            if(countEnemies){
-                state.enemies = enemyCount;
-            }
-
-            for(var player : Groups.player){
-                Team pTeam = player.team();
-                markTeamUsed(pTeam);
-                pTeam.data().players.add(player);
-            }
-
-            //update presence of tracked teams only (skipping 250+ unused teams).
-            int finalUsedCount = usedTeams.size();
-            for(int idx = 0; idx < finalUsedCount; idx++){
-                TeamData data = map[usedTeams.get(idx)];
-                if(data != null && (data.presentFlag || data.active())){
-                    present.add(data);
-                }
-            }
-            return;
-        }
 
         for(Team team : Team.all){
-            TeamData data = team.data();
-            resetTeamFrameStats(data);
+            TeamData data = map[team.id];
+            if(data != null){
+                resetTeamFrameStats(data);
+            }
         }
 
-        //TODO this is slow and dumb
+        int enemyCount = 0;
+        boolean countEnemies = !net.client();
+        Team waveTeam = state.rules.waveTeam;
+
         for(Unit unit : Groups.unit){
             if(unit.type == null) continue;
             TeamData data = unit.team.data();
-            markTeamUsed(unit.team);
-            if(deferTreeInsert){
-                if(data.units.isEmpty()){
-                    // Pre-initialize QuadTree on main thread to avoid lazy-init race in workers.
-                    data.tree();
-                    parallelTreeTeams.add(data);
-                }
-            }else{
-                data.tree().insert(unit);
-            }
+            data.tree().insert(unit);
             data.units.add(unit);
             data.presentFlag = true;
 
-            if(unit.team == state.rules.waveTeam && unit.isBoss()){
-                bosses.add(unit);
+            if(unit.team == waveTeam){
+                if(unit.isBoss()){
+                    bosses.add(unit);
+                }
+                if(countEnemies && unit.isEnemy()){
+                    enemyCount++;
+                }
             }
 
             if(data.unitsByType == null || data.unitsByType.length <= unit.type.id){
@@ -347,67 +221,20 @@ public class Teams{
             count(unit);
         }
 
-        if(deferTreeInsert){
-            buildDeferredTeamTrees(barrierWorkers);
+        if(countEnemies){
+            state.enemies = enemyCount;
         }
 
         for(var player : Groups.player){
-            Team pTeam = player.team();
-            markTeamUsed(pTeam);
-            pTeam.data().players.add(player);
+            player.team().data().players.add(player);
         }
 
         //update presence of each team.
         for(Team team : Team.all){
-            TeamData data = team.data();
+            TeamData data = map[team.id];
 
-            if(data.presentFlag || data.active()){
+            if(data != null && (data.presentFlag || data.active())){
                 present.add(data);
-            }
-        }
-    }
-
-    private void buildDeferredTeamTrees(int barrierWorkers){
-        int teamCount = parallelTreeTeams.size;
-        if(teamCount == 0){
-            return;
-        }
-        try{
-            if(parallelTreeUnitCounts.length < teamCount){
-                parallelTreeUnitCounts = new int[Math.max(teamCount, parallelTreeUnitCounts.length * 2)];
-            }
-            for(int i = 0; i < teamCount; i++){
-                parallelTreeUnitCounts[i] = parallelTreeTeams.get(i).units.size;
-            }
-
-            int activeLanes = parallelTreePlanner.plan(parallelTreeUnitCounts, teamCount, 1 + barrierWorkers);
-            if(activeLanes <= 1){
-                insertTeamTreesSerially(false);
-                return;
-            }
-
-            ParallelFrameScheduler.dispatchAndAwait(
-                ParallelConfigPolicy.SUBSYSTEM_TEAM_TREES,
-                activeLanes,
-                1,
-                parallelTreeSliceTask,
-                parallelTreeFallbackTask
-            );
-        }finally{
-            parallelTreeTeams.clear();
-        }
-    }
-
-    private void insertTeamTreesSerially(boolean clearFirst){
-        for(int i = 0, tc = parallelTreeTeams.size; i < tc; i++){
-            TeamData data = parallelTreeTeams.get(i);
-            QuadTree<Unit> tree = data.tree();
-            if(clearFirst){
-                tree.clear();
-            }
-            Seq<Unit> teamUnits = data.units;
-            for(int j = 0, n = teamUnits.size; j < n; j++){
-                tree.insert(teamUnits.get(j));
             }
         }
     }

@@ -1083,18 +1083,42 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
         Object[] itemArray = allItems.items;
 
         if(todump == null){
+            int startIdx = 0, endIdx = itemSize - 1;
             for(int i = 0; i < proximity.size; i++){
                 Building other = proximity.get((i + dump) % proximity.size);
 
-                for(int ii = 0; ii < itemSize; ii++){
-                    if(!items.has(ii)) continue;
-                    Item item = (Item)itemArray[ii];
+                if(i == 0){
+                    int firstNonZero = -1, lastNonZero = -1;
+                    for(int ii = 0; ii < itemSize; ii++){
+                        if(!items.has(ii)) continue;
+                        if(firstNonZero == -1) firstNonZero = ii;
+                        lastNonZero = ii;
+                        Item item = (Item)itemArray[ii];
 
-                    if(other.acceptItem(self(), item) && canDump(other, item)){
-                        other.handleItem(self(), item);
-                        items.remove(item, 1);
+                        if(other.acceptItem(self(), item) && canDump(other, item)){
+                            other.handleItem(self(), item);
+                            items.remove(item, 1);
+                            incrementDump(proximity.size);
+                            return true;
+                        }
+                    }
+                    if(firstNonZero == -1){
                         incrementDump(proximity.size);
-                        return true;
+                        return false;
+                    }
+                    startIdx = firstNonZero;
+                    endIdx = lastNonZero;
+                }else{
+                    for(int ii = startIdx; ii <= endIdx; ii++){
+                        if(!items.has(ii)) continue;
+                        Item item = (Item)itemArray[ii];
+
+                        if(other.acceptItem(self(), item) && canDump(other, item)){
+                            other.handleItem(self(), item);
+                            items.remove(item, 1);
+                            incrementDump(proximity.size);
+                            return true;
+                        }
                     }
                 }
 
@@ -1951,8 +1975,12 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
     public void updateConsumption(){
         //everything is valid when cheating
         if(!block.hasConsumers || cheating()){
-            potentialEfficiency = enabled && productionValid() ? 1f : 0f;
-            efficiency = optionalEfficiency = shouldConsume() ? potentialEfficiency : 0f;
+            if(enabled && productionValid()){
+                potentialEfficiency = 1f;
+                efficiency = optionalEfficiency = shouldConsume() ? 1f : 0f;
+            }else{
+                potentialEfficiency = efficiency = optionalEfficiency = 0f;
+            }
             shouldConsumePower = true;
             updateEfficiencyMultiplier();
             return;
@@ -1981,24 +2009,35 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
                 shouldConsumePower = false;
             }
 
-            minEfficiency = Math.min(minEfficiency, result);
+            if(result < minEfficiency){
+                minEfficiency = result;
+            }
+            if(minEfficiency <= 0f && !shouldConsumePower){
+                break;
+            }
         }
-
-        //same for optionals
-        for(var cons : block.optionalConsumers){
-            optionalEfficiency = Math.min(optionalEfficiency, cons.efficiency(self()));
-        }
-
-        //efficiency is now this minimum value
-        efficiency = minEfficiency;
-        optionalEfficiency = Math.min(optionalEfficiency, minEfficiency);
 
         //assign "potential"
-        potentialEfficiency = efficiency;
+        potentialEfficiency = minEfficiency;
 
-        //no updating means zero efficiency
-        if(!update){
+        if(!update || minEfficiency <= 0f){
+            //no updating or zero base efficiency means optionalEfficiency is also 0f
             efficiency = optionalEfficiency = 0f;
+        }else{
+            //same for optionals
+            for(var cons : block.optionalConsumers){
+                float opt = cons.efficiency(self());
+                if(opt < optionalEfficiency){
+                    optionalEfficiency = opt;
+                    if(optionalEfficiency <= 0f) break;
+                }
+            }
+
+            //efficiency is now this minimum value
+            efficiency = minEfficiency;
+            if(minEfficiency < optionalEfficiency){
+                optionalEfficiency = minEfficiency;
+            }
         }
 
         updateEfficiencyMultiplier();
@@ -2274,7 +2313,12 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
     public void update(){
 
         //TODO refactor to separate loop?
-        if((timeScaleDuration -= Time.delta) <= 0f){
+        if(timeScaleDuration > 0f){
+            if((timeScaleDuration -= Time.delta) <= 0f){
+                timeScale = 1f;
+                timeScaleDuration = 0f;
+            }
+        }else if(timeScale != 1f){
             timeScale = 1f;
         }
 

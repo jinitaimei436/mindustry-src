@@ -59,6 +59,7 @@ public class ConsumeItemFilter extends Consume{
     }
 
     public @Nullable Item getConsumed(Building build){
+        if(build.items.total() == 0) return null;
         for(int i = 0; i < content.items().size; i++){
             Item item = content.item(i);
             if(build.items.has(item) && this.filter.get(item)){

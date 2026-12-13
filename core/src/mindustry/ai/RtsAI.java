@@ -56,10 +56,7 @@ public class RtsAI{
 
     public RtsAI(TeamData data){
         this.data = data;
-        float offset = StateOptimizer.shouldOptimizeMacroAiInternals()
-            ? StateOptimizer.computeTeamPhaseOffset(data.team.id, 60f * 2f)
-            : Mathf.random(60f * 2f);
-        timer.reset(0, offset);
+        timer.reset(0, Mathf.random(60f * 2f));
 
         //TODO remove: debugging!
 

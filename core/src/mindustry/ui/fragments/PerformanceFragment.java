@@ -133,8 +133,6 @@ public class PerformanceFragment{
         int units = Groups.unit != null ? Groups.unit.size() : 0;
         int bullets = Groups.bullet != null ? Groups.bullet.size() : 0;
         int draws = Groups.draw != null ? Groups.draw.size() : 0;
-        int snapCount = PerfDetailProfiler.snapshotCapturesInWindow();
-        int win = Math.max(1, PerfDetailProfiler.windowSampleCount());
         detailBuf.append("[FPS ").append(fps)
             .append("] B:").append(builds)
             .append(" U:").append(units)
@@ -142,10 +140,7 @@ public class PerformanceFragment{
             .append(" Bul:").append(bullets).append('\n');
         detailBuf.append("Opt R:").append(shortMode(RenderOptimizer.getMode()))
             .append(" L:").append(shortMode(LogicOptimizer.getMode()))
-            .append(" S:").append(shortMode(StateOptimizer.getMode()))
-            .append(" P:").append(shortMode(ParallelFrameScheduler.getMode()))
-            .append('(').append(ParallelFrameScheduler.getTotalWorkerCount()).append("t)")
-            .append(" Snap:").append(snapCount).append('/').append(win).append('f');
+            .append(" Async:").append(ParallelFrameScheduler.getOverlapWorkerCount()).append('t');
         cachedSummaryText = detailBuf.toString();
 
         // 2. stateUpdate breakdown (mean / 120f peak)
@@ -166,7 +161,13 @@ public class PerformanceFragment{
 
         // 3. buildingUpdate per-block-name Top 6
         detailBuf.setLength(0);
-        detailBuf.append("-- buildingUpdate Top6 (采样估算) --");
+        if(LogicOptimizer.isEnabled()){
+            int skips = LogicOptimizer.getLastFrameBackoffSkips();
+            int skipPct = LogicOptimizationPolicy.computeBackoffSkipPercent(skips, builds);
+            detailBuf.append("-- buildingUpdate Top6 (休眠:").append(skips).append('/').append(skipPct).append("%) --");
+        }else{
+            detailBuf.append("-- buildingUpdate Top6 (采样估算) --");
+        }
         int topN = PerfDetailProfiler.topBlockCount();
         if(topN <= 0){
             detailBuf.append("\n(暂无建筑数据)");
@@ -183,7 +184,11 @@ public class PerformanceFragment{
 
         // 4. render breakdown (mean / 120f peak)
         detailBuf.setLength(0);
-        detailBuf.append("-- render (均/峰 ms) --\n");
+        if(RenderOptimizer.isEnabled()){
+            detailBuf.append("-- render (均/峰ms 减批:").append(RenderOptimizer.getLastFrameSavedDraws()).append(") --\n");
+        }else{
+            detailBuf.append("-- render (均/峰 ms) --\n");
+        }
         appendSecLine(detailBuf, "blkCull  ", PerfDetailProfiler.RENDER_BLOCK_CULL, "blkDraw ", PerfDetailProfiler.RENDER_BLOCK_DRAW);
         appendSecLine(detailBuf, "entities ", PerfDetailProfiler.RENDER_ENTITIES, "flush   ", PerfDetailProfiler.RENDER_FLUSH);
         appendSecLine(detailBuf, " -floor  ", PerfDetailProfiler.RENDER_FLOOR, " -light ", PerfDetailProfiler.RENDER_LIGHTS);

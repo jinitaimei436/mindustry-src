@@ -1,6 +1,5 @@
 package mindustry.core;
 
-import mindustry.core.parallel.ParallelTargetSolverCore;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -13,19 +12,17 @@ public class PerfDetailProfilerTests{
         assertFalse(PerfDetailProfiler.isEnabled());
 
         PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_UNIVERSE, 15_000_000L);
-        PerfDetailProfiler.recordSnapshotCapture();
         PerfDetailProfiler.beginBuildingFrame();
         PerfDetailProfiler.recordBuildingUpdate("titanium-conveyor", 1_000_000L, true);
         PerfDetailProfiler.endFrame();
 
         assertEquals(0f, PerfDetailProfiler.meanMs(PerfDetailProfiler.STATE_UNIVERSE), 1e-6f);
         assertEquals(0f, PerfDetailProfiler.peakMs(PerfDetailProfiler.STATE_UNIVERSE), 1e-6f);
-        assertEquals(0, PerfDetailProfiler.snapshotCapturesInWindow());
         assertEquals(0, PerfDetailProfiler.topBlockCount());
     }
 
     @Test
-    public void tracksMeanPeakRemainderAndSnapshotWindowAccurately(){
+    public void tracksMeanPeakAndRemainderAccurately(){
         PerfDetailProfiler.setEnabled(true);
         PerfDetailProfiler.reset();
         try{
@@ -40,10 +37,6 @@ public class PerfDetailProfilerTests{
                 PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_GLOBAL_STRAT, stratNs);
                 PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_FOG, fogNs);
                 PerfDetailProfiler.recordStateTotalNanos(totalStateNs);
-
-                if(f % 2 == 0){
-                    PerfDetailProfiler.recordSnapshotCapture();
-                }
                 PerfDetailProfiler.endFrame();
             }
 
@@ -55,7 +48,6 @@ public class PerfDetailProfilerTests{
             assertEquals(2.0f, PerfDetailProfiler.meanMs(PerfDetailProfiler.STATE_FOG), 0.01f);
             // STATE_OTHER must NOT double-subtract STATE_GLOBAL_STRAT (nested inside STATE_UNIVERSE)
             assertEquals(3.0f, PerfDetailProfiler.meanMs(PerfDetailProfiler.STATE_OTHER), 0.01f);
-            assertEquals(5, PerfDetailProfiler.snapshotCapturesInWindow());
         }finally{
             PerfDetailProfiler.setEnabled(false);
         }
@@ -109,18 +101,5 @@ public class PerfDetailProfilerTests{
         }finally{
             PerfDetailProfiler.setEnabled(false);
         }
-    }
-
-    @Test
-    public void targetSolverSnapshotEligibilitySkipsClearedMegaBases(){
-        // Single active team (enemies cleared) and no recent damage -> skip full-world snapshot!
-        assertFalse(ParallelTargetSolverCore.shouldRequestSnapshot(0, false));
-        assertFalse(ParallelTargetSolverCore.shouldRequestSnapshot(1, false));
-
-        // Opposing teams present OR recent building damage -> allow snapshot
-        assertTrue(ParallelTargetSolverCore.shouldRequestSnapshot(2, false));
-        assertTrue(ParallelTargetSolverCore.shouldRequestSnapshot(3, false));
-        assertTrue(ParallelTargetSolverCore.shouldRequestSnapshot(1, true));
-        assertTrue(ParallelTargetSolverCore.shouldRequestSnapshot(0, true));
     }
 }

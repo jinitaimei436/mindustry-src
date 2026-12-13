@@ -78,7 +78,6 @@ public class GlobalStrategyManager{
         StrategyAsyncSolver solver;
         float dtSeconds;
         boolean legacyPads;
-        boolean optInternals;
         final ArrayList<Sector> baseSectors = new ArrayList<>();
         /** Background sector item snapshots taken right before async staging to reconcile mid-frame UI spends. */
         final HashMap<Integer, HashMap<String, Integer>> preStepSectorItems = new HashMap<>();
@@ -104,7 +103,6 @@ public class GlobalStrategyManager{
             solver = null;
             dtSeconds = 0f;
             legacyPads = false;
-            optInternals = false;
             baseSectors.clear();
             for(HashMap<String, Integer> map : preStepSectorItems.values()){
                 if(map != null) map.clear();
@@ -323,7 +321,6 @@ public class GlobalStrategyManager{
                         if(committed){
                             reconcileMidFrameSectorStates(ps.planet, ps.engine, nowMs, isHost);
                             reconcileMidFrameExternalChanges(ps.planet, ps.engine, ps.preStepSectorItems, nowMs, isHost);
-                            Iterable<Sector> pushSectors = ps.optInternals ? ps.baseSectors : ps.planet.sectors;
                             finishPostStepAndPush(
                                 ps.planet,
                                 ps.engine,
@@ -331,7 +328,7 @@ public class GlobalStrategyManager{
                                 nowMs,
                                 isHost,
                                 ps.legacyPads,
-                                pushSectors
+                                ps.baseSectors
                             );
                         }
                     }
@@ -380,18 +377,14 @@ public class GlobalStrategyManager{
         RemoteSectorBridge remoteBridge = MultiSectorCoordinator.get().strategyBridge;
         long nowMs = Time.millis();
         boolean isHost = net != null && net.server();
-        boolean optInternals = StateOptimizer.shouldOptimizeGlobalSyncInternals();
-        if(optInternals){
-            scratchBaseSectors.clear();
-        }
+        scratchBaseSectors.clear();
 
         // 1. Sync sector profiles, reconcile external storage changes, and build active routes
         for(Sector sector : planet.sectors){
             boolean hasBase = sector.hasBase();
             boolean hasEnemyBase = sector.hasEnemyBase();
             if(!hasBase && !hasEnemyBase){
-                boolean needsCleanup = !optInternals
-                    || engine.sectors.containsKey(sector.id)
+                boolean needsCleanup = engine.sectors.containsKey(sector.id)
                     || planetLastSynced.containsKey(sector.id)
                     || (sector.info.strategyProfile != null && sector.info.strategyProfile.hasBase);
                 if(needsCleanup){
@@ -404,7 +397,7 @@ public class GlobalStrategyManager{
                 }
                 continue;
             }
-            if(optInternals && hasBase){
+            if(hasBase){
                 scratchBaseSectors.add(sector);
             }
 
@@ -516,13 +509,10 @@ public class GlobalStrategyManager{
                 ps.solver = solver;
                 ps.dtSeconds = dtSeconds;
                 ps.legacyPads = legacyPads;
-                ps.optInternals = optInternals;
-                if(optInternals){
-                    for(int i = 0; i < scratchBaseSectors.size(); i++){
-                        ps.baseSectors.add(scratchBaseSectors.get(i));
-                    }
+                for(int i = 0; i < scratchBaseSectors.size(); i++){
+                    ps.baseSectors.add(scratchBaseSectors.get(i));
                 }
-                capturePreStepSectorItems(ps, planet, optInternals ? ps.baseSectors : planet.sectors, remoteBridge, nowMs, isHost);
+                capturePreStepSectorItems(ps, planet, ps.baseSectors, remoteBridge, nowMs, isHost);
                 pendingSolves.add(ps);
                 return;
             }
@@ -532,8 +522,7 @@ public class GlobalStrategyManager{
         engine.step(dtSeconds);
 
         // 4 & 5. Post-step extensions + push solved inventory & rates back into SectorInfo
-        Iterable<Sector> pushSectors = optInternals ? scratchBaseSectors : planet.sectors;
-        finishPostStepAndPush(planet, engine, dtSeconds, nowMs, isHost, legacyPads, pushSectors);
+        finishPostStepAndPush(planet, engine, dtSeconds, nowMs, isHost, legacyPads, scratchBaseSectors);
     }
 
     private HashMap<Integer, HashMap<String, Integer>> getPlanetLastSynced(String planetName){
@@ -749,42 +738,24 @@ public class GlobalStrategyManager{
         profile.importDemands.clear();
         if(state.rules.defaultTeam == null) return;
 
-        if(StateOptimizer.shouldOptimizeGlobalSyncInternals()){
-            ArrayList<Block> padBlocks = getLandingPadBlocks();
-            var buildingTypes = state.rules.defaultTeam.data().buildingTypes;
-            for(int p = 0; p < padBlocks.size(); p++){
-                Seq<Building> pads = buildingTypes.get(padBlocks.get(p));
-                if(pads == null || pads.isEmpty()) continue;
-                for(int i = 0; i < pads.size; i++){
-                    Building build = pads.get(i);
-                    if(build == null || !build.enabled) continue;
-                    if(build instanceof LandingPad.LandingPadBuild landingBuild && build.block instanceof LandingPad pad){
-                        if(landingBuild.config != null){
-                            float cycleTicks = Math.max(1f, pad.cooldownTime + pad.arrivalDuration);
-                            float demand = (60f / cycleTicks) * pad.itemCapacity;
-                            Float prevDemand = profile.importDemands.get(landingBuild.config.name);
-                            profile.importDemands.put(
-                                landingBuild.config.name,
-                                (prevDemand != null ? prevDemand : 0f) + demand
-                            );
-                        }
+        ArrayList<Block> padBlocks = getLandingPadBlocks();
+        var buildingTypes = state.rules.defaultTeam.data().buildingTypes;
+        for(int p = 0; p < padBlocks.size(); p++){
+            Seq<Building> pads = buildingTypes.get(padBlocks.get(p));
+            if(pads == null || pads.isEmpty()) continue;
+            for(int i = 0; i < pads.size; i++){
+                Building build = pads.get(i);
+                if(build == null || !build.enabled) continue;
+                if(build instanceof LandingPad.LandingPadBuild landingBuild && build.block instanceof LandingPad pad){
+                    if(landingBuild.config != null){
+                        float cycleTicks = Math.max(1f, pad.cooldownTime + pad.arrivalDuration);
+                        float demand = (60f / cycleTicks) * pad.itemCapacity;
+                        Float prevDemand = profile.importDemands.get(landingBuild.config.name);
+                        profile.importDemands.put(
+                            landingBuild.config.name,
+                            (prevDemand != null ? prevDemand : 0f) + demand
+                        );
                     }
-                }
-            }
-            return;
-        }
-
-        for(Building build : state.rules.defaultTeam.data().buildings){
-            if(build == null || !build.enabled) continue;
-            if(build instanceof LandingPad.LandingPadBuild landingBuild && build.block instanceof LandingPad pad){
-                if(landingBuild.config != null){
-                    float cycleTicks = Math.max(1f, pad.cooldownTime + pad.arrivalDuration);
-                    float demand = (60f / cycleTicks) * pad.itemCapacity;
-                    Float prevDemand = profile.importDemands.get(landingBuild.config.name);
-                    profile.importDemands.put(
-                        landingBuild.config.name,
-                        (prevDemand != null ? prevDemand : 0f) + demand
-                    );
                 }
             }
         }

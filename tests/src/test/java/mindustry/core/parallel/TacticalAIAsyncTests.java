@@ -318,7 +318,7 @@ public class TacticalAIAsyncTests{
         TacticalAsyncScanSnapshot snapshot = new TacticalAsyncScanSnapshot();
         TacticalPathSolver solver = new TacticalPathSolver();
         ParallelExecutorEngine engine = new ParallelExecutorEngine(null);
-        engine.configureExplicit(ParallelConfigPolicy.MODE_STANDARD, 2, 1);
+        engine.configureExplicit(1);
 
         try{
             final int[] completedCallbacks = {0};

@@ -35,7 +35,6 @@ public class Renderer implements ApplicationListener{
     public final OverlayRenderer overlays = new OverlayRenderer();
     public final LightRenderer lights = new LightRenderer();
     public final Pixelator pixelator = new Pixelator();
-    private final ParallelDrawCuller drawCuller = new ParallelDrawCuller();
     public PlanetRenderer planets;
 
     public @Nullable Bloom bloom;
@@ -451,7 +450,7 @@ public class Renderer implements ApplicationListener{
         if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_BLOCK_DRAW, Time.timeSinceNanos(perfT0));
 
         perfT0 = detailedPerf ? Time.nanos() : 0L;
-        drawCuller.drawVisible(Groups.draw);
+        Groups.draw.draw(Drawc::draw);
         if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_ENTITIES, Time.timeSinceNanos(perfT0));
 
         if(settings.getBool("drawhitboxes")){
@@ -629,6 +628,7 @@ public class Renderer implements ApplicationListener{
 
         try{
             Lod.disable = true;
+            Lod.update();
             FrameBuffer buffer = new FrameBuffer(w, h);
 
             drawWeather = false;

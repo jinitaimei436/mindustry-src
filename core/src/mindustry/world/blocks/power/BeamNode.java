@@ -208,11 +208,20 @@ public class BeamNode extends PowerBlock{
             super.draw();
 
             if(Mathf.zero(Renderer.laserOpacity) || team == Team.derelict) return;
+            if(!RenderOptimizer.shouldDrawPowerLasers()){
+                int linked = 0;
+                for(int i = 0; i < 4; i++){
+                    if(dests[i] != null) linked++;
+                }
+                if(linked > 0) RenderOptimizer.recordSavedDraws(linked * 3);
+                return;
+            }
 
             Draw.z(Layer.power);
             Draw.color(laserColor1, laserColor2, (1f - power.graph.getSatisfaction()) * 0.86f + Mathf.absin(3f, 0.1f));
             Draw.alpha(Renderer.laserOpacity);
             float w = laserWidth + Mathf.absin(pulseScl, pulseMag);
+            boolean drawCaps = RenderOptimizer.shouldDrawPowerLaserCaps();
 
             for(int i = 0; i < 4; i ++){
                 if(dests[i] != null && links[i].wasVisible && (!(links[i].block instanceof BeamNode node) ||
@@ -224,7 +233,23 @@ public class BeamNode extends PowerBlock{
                     if(dst > 1 + size/2){
                         var point = Geometry.d4[i];
                         float poff = tilesize/2f;
-                        Drawf.laser(laser, laserEnd, x + poff*size*point.x, y + poff*size*point.y, dests[i].worldx() - poff*point.x, dests[i].worldy() - poff*point.y, w);
+                        float sx = x + poff * size * point.x, sy = y + poff * size * point.y;
+                        float ex = dests[i].worldx() - poff * point.x, ey = dests[i].worldy() - poff * point.y;
+                        if(!RenderOptimizer.isSegmentInViewport(sx, sy, ex, ey, 12f)){
+                            RenderOptimizer.recordSavedDraws(3);
+                            continue;
+                        }
+                        if(!drawCaps){
+                            if(Draw.getColorAlpha() >= 1f / 255f){
+                                Lines.stroke(12f * w);
+                                Lines.line(laser, sx, sy, ex, ey, false);
+                                Lines.stroke(1f);
+                                RenderOptimizer.recordSavedDraws(2);
+                            }
+                            Drawf.light(sx, sy, ex, ey);
+                        }else{
+                            Drawf.laser(laser, laserEnd, sx, sy, ex, ey, w);
+                        }
                     }
                 }
             }

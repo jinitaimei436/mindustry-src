@@ -217,7 +217,7 @@ public class StrategyAsyncSolverTests{
     void renderOverlapExecutorStepsMultipleSecondsWithoutRace(){
         ParallelExecutorEngine executor = new ParallelExecutorEngine(null);
         try{
-            executor.configureExplicit(ParallelConfigPolicy.MODE_STANDARD, 2, 1);
+            executor.configureExplicit(1);
             assertTrue(executor.isSubsystemRunnable(ParallelConfigPolicy.SUBSYSTEM_GLOBAL_STRATEGY));
 
             StrategySimulationEngine syncEngine = buildMultiHopNetwork();

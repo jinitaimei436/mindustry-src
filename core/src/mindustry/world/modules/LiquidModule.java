@@ -27,13 +27,21 @@ public class LiquidModule extends BlockModule{
 
     private float[] liquids = new float[content.liquids().size];
     private Liquid current = content.liquid(0);
+    private int nonZeroLiquids;
 
     private @Nullable WindowedMean[] flow;
 
     public void updateFlow(){
         if(flowTimer.get(1, flowPollInterval)){
             int len = content.liquids().size;
-            if(liquids.length != len) liquids = Arrays.copyOf(liquids, len);
+            if(liquids.length != len){
+                liquids = Arrays.copyOf(liquids, len);
+                int count = 0;
+                for(float l : liquids){
+                    if(l > 0f) count++;
+                }
+                nonZeroLiquids = count;
+            }
 
             if(flow == null || flow.length != len || cacheSums == null || cacheFlow == null){
                 if(cacheFlow == null || cacheFlow.length != liquids.length){
@@ -93,14 +101,23 @@ public class LiquidModule extends BlockModule{
     public void reset(Liquid liquid, float amount){
         Arrays.fill(liquids, 0f);
         liquids[liquid.id] = amount;
+        nonZeroLiquids = amount > 0f ? 1 : 0;
         current = liquid;
     }
 
     public void set(Liquid liquid, float amount){
+        float prev = liquids[liquid.id];
         if(amount >= liquids[current.id]){
             current = liquid;
         }
         liquids[liquid.id] = amount;
+        if((prev > 0f) != (amount > 0f)){
+            nonZeroLiquids += amount > 0f ? 1 : -1;
+        }
+    }
+
+    public boolean any(){
+        return nonZeroLiquids > 0;
     }
 
     public float currentAmount(){
@@ -113,10 +130,16 @@ public class LiquidModule extends BlockModule{
 
     public void clear(){
         Arrays.fill(liquids, 0);
+        nonZeroLiquids = 0;
     }
 
     public void add(Liquid liquid, float amount){
-        liquids[liquid.id] += amount;
+        float prev = liquids[liquid.id];
+        float next = prev + amount;
+        liquids[liquid.id] = next;
+        if((prev > 0f) != (next > 0f)){
+            nonZeroLiquids += next > 0f ? 1 : -1;
+        }
         current = liquid;
 
         if(flow != null){
@@ -154,7 +177,14 @@ public class LiquidModule extends BlockModule{
     }
 
     public void checkArrayCapacity(int size){
-        if(liquids.length != size) liquids = Arrays.copyOf(liquids, size);
+        if(liquids.length != size){
+            liquids = Arrays.copyOf(liquids, size);
+            int count = 0;
+            for(float l : liquids){
+                if(l > 0f) count++;
+            }
+            nonZeroLiquids = count;
+        }
         cacheFlow = null;
         cacheSums = null;
         displayFlow = null;
@@ -181,6 +211,7 @@ public class LiquidModule extends BlockModule{
     @Override
     public void read(Reads read, boolean legacy){
         Arrays.fill(liquids, 0);
+        nonZeroLiquids = 0;
         int count = legacy ? read.ub() : read.s();
 
         for(int j = 0; j < count; j++){
@@ -188,7 +219,11 @@ public class LiquidModule extends BlockModule{
             float amount = read.f();
             if(liq != null){
                 int liquidid = liq.id;
+                float prev = liquids[liquidid];
                 liquids[liquidid] = amount;
+                if((prev > 0f) != (amount > 0f)){
+                    nonZeroLiquids += amount > 0f ? 1 : -1;
+                }
                 if(amount > liquids[current.id]){
                     current = liq;
                 }

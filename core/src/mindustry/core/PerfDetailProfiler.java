@@ -53,10 +53,6 @@ public final class PerfDetailProfiler{
     private static final float[] cachedMeanMs = new float[SECTION_COUNT];
     private static final float[] cachedPeakMs = new float[SECTION_COUNT];
 
-    private static final int[] snapshotWindow = new int[WINDOW];
-    private static int snapshotWindowSum = 0;
-    private static int frameSnapshotCaptures = 0;
-
     private static int windowCursor = 0;
     private static int windowFilled = 0;
     private static long frameCounter = 0L;
@@ -112,9 +108,6 @@ public final class PerfDetailProfiler{
             cachedMeanMs[s] = 0f;
             cachedPeakMs[s] = 0f;
         }
-        Arrays.fill(snapshotWindow, 0);
-        snapshotWindowSum = 0;
-        frameSnapshotCaptures = 0;
         windowCursor = 0;
         windowFilled = 0;
         buildingIterIndex = 0;
@@ -134,12 +127,6 @@ public final class PerfDetailProfiler{
     public static void addNanos(int sectionId, long nanos){
         if(!enabled || nanos <= 0L || sectionId < 0 || sectionId >= SECTION_COUNT) return;
         frameSectionNanos[sectionId] += nanos;
-    }
-
-    /** Records that {@code ParallelWorldSnapshot.capture} executed during the current frame. */
-    public static void recordSnapshotCapture(){
-        if(!enabled) return;
-        frameSnapshotCaptures++;
     }
 
     /**
@@ -231,12 +218,6 @@ public final class PerfDetailProfiler{
             cachedPeakMs[s] = peak;
         }
 
-        int oldSnap = snapshotWindow[slot];
-        snapshotWindow[slot] = frameSnapshotCaptures;
-        snapshotWindowSum = snapshotWindowSum - oldSnap + frameSnapshotCaptures;
-        if(snapshotWindowSum < 0) snapshotWindowSum = 0;
-        frameSnapshotCaptures = 0;
-
         windowCursor = (slot + 1) % WINDOW;
         windowFilled = nextFilled;
         frameCounter++;
@@ -307,10 +288,6 @@ public final class PerfDetailProfiler{
     public static float peakMs(int sectionId){
         if(sectionId < 0 || sectionId >= SECTION_COUNT) return 0f;
         return cachedPeakMs[sectionId];
-    }
-
-    public static int snapshotCapturesInWindow(){
-        return snapshotWindowSum;
     }
 
     public static int windowSampleCount(){

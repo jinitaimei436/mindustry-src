@@ -216,13 +216,11 @@ public final class FogControl implements CustomChunk{
         //clear to prepare for queuing fog radius from units and buildings
         dynamicEventQueue.clear();
 
-        boolean optFogLocks = StateOptimizer.shouldOptimizeFogLocks();
-
         //update fog visibility manually
         if(state.rules.fog && !headless && Groups.build.size() > 0){
 
             int size = Groups.build.size();
-            int chunkSize = StateOptimizer.getFogBuildVisibilityChunks(); //fraction of entity list to iterate each frame
+            int chunkSize = 10; //fraction of entity list to iterate each frame
             int chunks = Math.min(chunkSize, size);
 
             int iterated = Math.max(1, size / chunks);
@@ -231,7 +229,7 @@ public final class FogControl implements CustomChunk{
 
             while(steps < iterated){
                 Building build = Groups.build.index(i);
-                if(!optFogLocks || !build.wasVisible){
+                if(!build.wasVisible){
                     build.updateFogVisibility();
                 }
 
@@ -246,8 +244,6 @@ public final class FogControl implements CustomChunk{
             lastEntityUpdateIndex = i;
         }
 
-        int curDynamicInterval = StateOptimizer.getFogDynamicUpdateIntervalMs();
-
         for(var team : state.teams.present){
             //AI teams do not have fog
             if(!team.team.isOnlyAI()){
@@ -260,51 +256,31 @@ public final class FogControl implements CustomChunk{
                     data = fog[team.team.id] = new FogData();
                 }
 
-                if(optFogLocks){
-                    pendingStaticUnitEvents.clear();
-                    for(var unit : team.units){
-                        if(unit.type.fogRadius <= 0f) continue;
-                        int tx = unit.tileX(), ty = unit.tileY(), pos = tx + ty * ww;
-                        long event = FogEvent.get(tx, ty, (int)unit.type.fogRadius, team.team.id);
+                pendingStaticUnitEvents.clear();
+                for(var unit : team.units){
+                    if(unit.type.fogRadius <= 0f) continue;
+                    int tx = unit.tileX(), ty = unit.tileY(), pos = tx + ty * ww;
+                    long event = FogEvent.get(tx, ty, (int)unit.type.fogRadius, team.team.id);
 
-                        unitEventQueue.add(event);
+                    unitEventQueue.add(event);
 
-                        if(unit.lastFogPos != pos){
-                            pendingStaticUnitEvents.add(event);
-                            unit.lastFogPos = pos;
-                            data.dynamicUpdated = true;
-                        }
+                    if(unit.lastFogPos != pos){
+                        pendingStaticUnitEvents.add(event);
+                        unit.lastFogPos = pos;
+                        data.dynamicUpdated = true;
                     }
+                }
 
-                    if(pendingStaticUnitEvents.size > 0){
-                        synchronized(staticEvents){
-                            for(int idx = 0; idx < pendingStaticUnitEvents.size; idx++){
-                                pushEvent(pendingStaticUnitEvents.items[idx], false);
-                            }
-                        }
-                    }
-                }else{
+                if(pendingStaticUnitEvents.size > 0){
                     synchronized(staticEvents){
-                        //TODO slow?
-                        for(var unit : team.units){
-                            int tx = unit.tileX(), ty = unit.tileY(), pos = tx + ty * ww;
-                            if(unit.type.fogRadius <= 0f) continue;
-                            long event = FogEvent.get(tx, ty, (int)unit.type.fogRadius, team.team.id);
-
-                            //always update the dynamic events, but only *flush* the results when necessary?
-                            unitEventQueue.add(event);
-
-                            if(unit.lastFogPos != pos){
-                                pushEvent(event, false);
-                                unit.lastFogPos = pos;
-                                data.dynamicUpdated = true;
-                            }
+                        for(int idx = 0; idx < pendingStaticUnitEvents.size; idx++){
+                            pushEvent(pendingStaticUnitEvents.items[idx], false);
                         }
                     }
                 }
 
                 //if it's time for an update, flush *everything* onto the update queue
-                if(data.dynamicUpdated && Time.timeSinceMillis(data.lastDynamicMs) > curDynamicInterval){
+                if(data.dynamicUpdated && Time.timeSinceMillis(data.lastDynamicMs) > dynamicUpdateInterval){
                     data.dynamicUpdated = false;
                     data.lastDynamicMs = Time.millis();
 

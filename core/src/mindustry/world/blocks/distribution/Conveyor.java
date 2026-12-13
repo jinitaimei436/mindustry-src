@@ -262,6 +262,7 @@ public class Conveyor extends Block implements Autotiler{
             if(jammedBackoff > 0){
                 if(LogicOptimizer.isEnabled() && len > 0 && Mathf.equal(timeScale, 1f)){
                     jammedBackoff--;
+                    LogicOptimizer.recordBackoffSkip();
                     return;
                 }
                 jammedBackoff = 0;

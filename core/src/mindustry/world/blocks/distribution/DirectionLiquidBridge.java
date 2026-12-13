@@ -49,8 +49,17 @@ public class DirectionLiquidBridge extends DirectionBridge{
             Draw.rect(block.region, x, y);
             Draw.rect(dirRegion, x, y, rotdeg());
 
+            if(!RenderOptimizer.shouldDrawBridgeSpan()){
+                if(lastLink != null) RenderOptimizer.recordSavedDraws(3);
+                return;
+            }
+
             var link = findLink();
             if(link != null){
+                if(!RenderOptimizer.isSegmentInViewport(x, y, link.x, link.y, size * tilesize)){
+                    RenderOptimizer.recordSavedDraws(3);
+                    return;
+                }
                 Draw.z(Layer.power - 1);
                 drawBridge(rotation, x, y, link.x, link.y, Tmp.c1.set(liquids.current().color).a(liquids.currentAmount() / liquidCapacity * liquids.current().color.a));
             }

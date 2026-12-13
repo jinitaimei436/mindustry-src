@@ -12,6 +12,7 @@ import mindustry.annotations.Annotations.*;
 import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
+import mindustry.game.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.input.*;
@@ -214,10 +215,127 @@ public class ItemBridge extends Block{
         public float time = -8f, timeSpeed;
         public boolean wasMoved, moved, hadValidLink;
         public float transportCounter;
+        private transient int cachedLinkPos = Integer.MIN_VALUE;
+        private transient @Nullable Tile cachedSelfTile;
+        private transient @Nullable Team cachedSelfTeam;
+        private transient @Nullable Tile cachedLinkTile;
+        private transient @Nullable ItemBridgeBuild cachedLinkBuild;
+        private transient boolean cachedLinkValid;
+        private transient @Nullable Building cachedInvalidBuild;
+        private transient @Nullable Team cachedInvalidTeam;
+        private transient int cachedInvalidOtherLink = Integer.MIN_VALUE;
+        private transient boolean linkRegisteredInTarget;
+        private transient int cachedTargetIncomingVersion = -1;
+        private transient int incomingVersion;
+        private transient @Nullable ItemBridgeBuild[] incomingCache;
+        private transient int incomingCacheSize = -1;
+        private transient @Nullable Tile cachedIncomingTile;
+        private transient @Nullable Team cachedIncomingTeam;
+        protected transient int bridgeBackoff;
+        protected transient boolean transportBlockedThisTick;
+        protected transient float lastBackoffEfficiency = -1f;
+
+        public void wakeBridge(){
+            bridgeBackoff = 0;
+        }
+
+        protected void wakeUpstreamBridges(){
+            if(incomingCache != null && incomingCacheSize > 0){
+                for(int i = 0; i < incomingCacheSize; i++){
+                    ItemBridgeBuild src = incomingCache[i];
+                    if(src != null){
+                        src.bridgeBackoff = 0;
+                    }
+                }
+            }
+        }
+
+        protected void invalidateLinkCache(){
+            cachedLinkPos = Integer.MIN_VALUE;
+            cachedSelfTile = null;
+            cachedSelfTeam = null;
+            cachedLinkTile = null;
+            cachedLinkBuild = null;
+            cachedLinkValid = false;
+            cachedInvalidBuild = null;
+            cachedInvalidTeam = null;
+            cachedInvalidOtherLink = Integer.MIN_VALUE;
+            linkRegisteredInTarget = false;
+            cachedTargetIncomingVersion = -1;
+            incomingVersion++;
+            incomingCacheSize = -1;
+            cachedIncomingTile = null;
+            cachedIncomingTeam = null;
+            bridgeBackoff = 0;
+        }
+
+        protected @Nullable Tile resolveValidLink(){
+            if(tile == null) return null;
+            int curLink = link;
+            if(curLink == -1){
+                if(cachedLinkPos != -1){
+                    cachedLinkPos = -1;
+                    cachedSelfTile = tile;
+                    cachedSelfTeam = team;
+                    cachedLinkTile = null;
+                    cachedLinkBuild = null;
+                    cachedLinkValid = false;
+                    cachedInvalidBuild = null;
+                    cachedInvalidTeam = null;
+                    cachedInvalidOtherLink = Integer.MIN_VALUE;
+                    linkRegisteredInTarget = false;
+                }
+                return null;
+            }
+
+            if(curLink == cachedLinkPos && tile == cachedSelfTile && team == cachedSelfTeam){
+                if(cachedLinkValid){
+                    Tile other = cachedLinkTile;
+                    ItemBridgeBuild otherBuild = cachedLinkBuild;
+                    if(other != null && otherBuild != null && other.build == otherBuild && otherBuild.team == team && otherBuild.link != tile.pos()){
+                        return other;
+                    }
+                }else{
+                    Tile other = cachedLinkTile;
+                    if(other == null){
+                        return null;
+                    }
+                    Building ob = other.build;
+                    if(ob == cachedInvalidBuild && other.team() == cachedInvalidTeam &&
+                        (!(ob instanceof ItemBridgeBuild b) || b.link == cachedInvalidOtherLink)){
+                        return null;
+                    }
+                }
+            }
+
+            Tile other = world.tile(curLink);
+            boolean valid = linkValid(tile, other);
+            cachedLinkPos = curLink;
+            cachedSelfTile = tile;
+            cachedSelfTeam = team;
+            cachedLinkTile = other;
+            cachedLinkValid = valid;
+            linkRegisteredInTarget = false;
+
+            if(valid){
+                cachedLinkBuild = (ItemBridgeBuild)other.build;
+                cachedInvalidBuild = null;
+                cachedInvalidTeam = null;
+                cachedInvalidOtherLink = Integer.MIN_VALUE;
+                return other;
+            }else{
+                cachedLinkBuild = null;
+                cachedInvalidBuild = other == null ? null : other.build;
+                cachedInvalidTeam = other == null ? null : other.team();
+                cachedInvalidOtherLink = other != null && other.build instanceof ItemBridgeBuild b ? b.link : Integer.MIN_VALUE;
+                return null;
+            }
+        }
 
         @Override
         public void pickedUp(){
             link = -1;
+            invalidateLinkCache();
         }
 
         @Override
@@ -316,6 +434,28 @@ public class ItemBridge extends Block{
         }
 
         public void checkIncoming(){
+            int size = incoming.size;
+            if(size == 0){
+                incomingCacheSize = 0;
+                cachedIncomingTile = tile;
+                cachedIncomingTeam = team;
+                return;
+            }
+
+            if(size == incomingCacheSize && cachedIncomingTile == tile && cachedIncomingTeam == team && incomingCache != null && tile != null){
+                int selfPos = tile.pos();
+                boolean allValid = true;
+                for(int i = 0; i < size; i++){
+                    ItemBridgeBuild src = incomingCache[i];
+                    if(src == null || src.tile == null || src.tile.build != src || src.link != selfPos || src.team != team || src.tile.pos() != incoming.items[i]){
+                        allValid = false;
+                        break;
+                    }
+                }
+                if(allValid) return;
+            }
+
+            boolean removed = false;
             int idx = 0;
             while(idx < incoming.size){
                 int i = incoming.items[idx];
@@ -323,40 +463,152 @@ public class ItemBridge extends Block{
                 if(!linkValid(tile, other, false) || ((ItemBridgeBuild)other.build).link != tile.pos()){
                     incoming.removeIndex(idx);
                     idx --;
+                    removed = true;
                 }
                 idx ++;
+            }
+
+            if(removed){
+                incomingVersion++;
+            }
+
+            int finalSize = incoming.size;
+            incomingCacheSize = finalSize;
+            cachedIncomingTile = tile;
+            cachedIncomingTeam = team;
+            if(finalSize > 0){
+                if(incomingCache == null || incomingCache.length < finalSize){
+                    incomingCache = new ItemBridgeBuild[Math.max(4, finalSize)];
+                }
+                for(int i = 0; i < finalSize; i++){
+                    Tile other = world.tile(incoming.items[i]);
+                    incomingCache[i] = other != null && other.build instanceof ItemBridgeBuild b ? b : null;
+                }
             }
         }
 
         @Override
+        public void onProximityUpdate(){
+            super.onProximityUpdate();
+            bridgeBackoff = 0;
+        }
+
+        @Override
+        public void handleItem(Building source, Item item){
+            bridgeBackoff = 0;
+            super.handleItem(source, item);
+        }
+
+        @Override
+        public void handleStack(Item item, int amount, @Nullable Teamc source){
+            bridgeBackoff = 0;
+            super.handleStack(item, amount, source);
+        }
+
+        @Override
+        public int removeStack(Item item, int amount){
+            int removed = super.removeStack(item, amount);
+            if(removed > 0){
+                bridgeBackoff = 0;
+                wakeUpstreamBridges();
+            }
+            return removed;
+        }
+
+        @Override
+        public void handleLiquid(Building source, Liquid liquid, float amount){
+            bridgeBackoff = 0;
+            super.handleLiquid(source, liquid, amount);
+        }
+
+        protected boolean isBridgeSteadyForBackoff(){
+            return !wasMoved && !moved && timeSpeed == 0f && (!hadValidLink || warmup == efficiency);
+        }
+
+        protected boolean canEnterBridgeBackoff(int beforeItems, int afterItems, float beforeLiquid, float afterLiquid){
+            if(!isBridgeSteadyForBackoff()) return false;
+            if(!hasItems) return false;
+            if(afterItems == 0) return true;
+            if(!hadValidLink) return afterItems == beforeItems;
+            if(efficiency <= 0f) return true;
+            return transportBlockedThisTick && afterItems == beforeItems;
+        }
+
+        @Override
         public void updateTile(){
+            if(bridgeBackoff > 0){
+                boolean linkStillIntact = !hadValidLink || (
+                    cachedLinkTile != null && cachedLinkBuild != null
+                    && cachedLinkTile.build == cachedLinkBuild
+                    && cachedLinkBuild.team == team
+                    && tile != null && cachedLinkBuild.link != tile.pos()
+                );
+                if(LogicOptimizer.isEnabled() && link == cachedLinkPos && tile == cachedSelfTile && team == cachedSelfTeam && efficiency == lastBackoffEfficiency && linkStillIntact){
+                    if(hadValidLink && hasItems && items != null && items.total() > 0 && transportTime > 0f){
+                        transportCounter = Math.min(transportCounter + edelta(), transportTime);
+                    }
+                    bridgeBackoff--;
+                    LogicOptimizer.recordBackoffSkip();
+                    return;
+                }
+                bridgeBackoff = 0;
+            }
+
             if(timer(timerCheckMoved, 30f)){
                 wasMoved = moved;
                 moved = false;
             }
 
             //smooth out animation, so it doesn't stop/start immediately
-            timeSpeed = Mathf.approachDelta(timeSpeed, wasMoved ? 1f : 0f, 1f / 60f);
-
-            time += timeSpeed * delta();
+            if(wasMoved){
+                timeSpeed = Mathf.approachDelta(timeSpeed, 1f, 1f / 60f);
+                time += timeSpeed * delta();
+            }else if(timeSpeed != 0f){
+                timeSpeed = Mathf.approachDelta(timeSpeed, 0f, 1f / 60f);
+                time += timeSpeed * delta();
+            }
 
             checkIncoming();
 
-            Tile other = world.tile(link);
-            hadValidLink = linkValid(tile, other);
+            Tile other = resolveValidLink();
+            hadValidLink = other != null;
+
+            int beforeItems = hasItems && items != null ? items.total() : 0;
+            float beforeLiquid = hasLiquids && liquids != null ? liquids.currentAmount() : 0f;
+            transportBlockedThisTick = false;
 
             if(!hadValidLink){
                 doDump();
                 warmup = 0f;
             }else{
-                var inc = ((ItemBridgeBuild)other.build).incoming;
-                int pos = tile.pos();
-                if(!inc.contains(pos)){
-                    inc.add(pos);
+                ItemBridgeBuild otherBuild = cachedLinkBuild;
+                if(!linkRegisteredInTarget || cachedTargetIncomingVersion != otherBuild.incomingVersion){
+                    var inc = otherBuild.incoming;
+                    int pos = tile.pos();
+                    if(!inc.contains(pos)){
+                        inc.add(pos);
+                        otherBuild.wakeBridge();
+                    }
+                    linkRegisteredInTarget = true;
+                    cachedTargetIncomingVersion = otherBuild.incomingVersion;
                 }
 
-                warmup = Mathf.approachDelta(warmup, efficiency, 1f / 30f);
-                updateTransport(other.build);
+                if(warmup != efficiency){
+                    warmup = Mathf.approachDelta(warmup, efficiency, 1f / 30f);
+                }
+                updateTransport(otherBuild);
+            }
+
+            int afterItems = hasItems && items != null ? items.total() : 0;
+            float afterLiquid = hasLiquids && liquids != null ? liquids.currentAmount() : 0f;
+            if(afterItems < beforeItems || beforeLiquid - afterLiquid > 0.0001f){
+                wakeUpstreamBridges();
+            }
+
+            int backoff = LogicOptimizer.getIdleBridgeBackoffFrames();
+            if(backoff > 0 && canEnterBridgeBackoff(beforeItems, afterItems, beforeLiquid, afterLiquid)){
+                bridgeBackoff = backoff;
+                lastBackoffEfficiency = efficiency;
             }
         }
 
@@ -367,6 +619,12 @@ public class ItemBridge extends Block{
 
         public void updateTransport(Building other){
             transportCounter += edelta();
+            if(items.total() == 0){
+                if(transportCounter >= transportTime && transportTime > 0f){
+                    transportCounter %= transportTime;
+                }
+                return;
+            }
             while(transportCounter >= transportTime){
                 Item item = items.take();
                 if(item != null && other.acceptItem(this, item)){
@@ -375,6 +633,7 @@ public class ItemBridge extends Block{
                 }else if(item != null){
                     items.add(item, 1);
                     items.undoFlow(item);
+                    transportBlockedThisTick = true;
                 }
                 transportCounter -= transportTime;
             }
@@ -384,22 +643,47 @@ public class ItemBridge extends Block{
         public void draw(){
             super.draw();
 
-            Draw.z(Layer.power);
-
-            Tile other = world.tile(link);
-            if(!linkValid(tile, other)) return;
-
             if(Mathf.zero(Renderer.bridgeOpacity)) return;
 
+            Tile other = resolveValidLink();
+            if(other == null) return;
+
+            if(!RenderOptimizer.shouldDrawBridgeSpan()){
+                RenderOptimizer.recordSavedDraws(3);
+                return;
+            }
+
+            if(!RenderOptimizer.isSegmentInViewport(x, y, other.worldx(), other.worldy(), Math.max(bridgeWidth, tilesize))){
+                RenderOptimizer.recordSavedDraws(3);
+                return;
+            }
+
+            Draw.z(Layer.power);
+
             int i = relativeTo(other.x, other.y);
+            float warmup = hasPower ? this.warmup : 1f;
+            float alpha = (fadeIn ? Math.max(warmup, 0.25f) : 1f) * Renderer.bridgeOpacity;
+
+            if(!RenderOptimizer.shouldDrawBridgeEndCaps()){
+                Draw.alpha(alpha);
+                Lines.stroke(bridgeWidth);
+                Lines.line(bridgeRegion, x, y, other.worldx(), other.worldy(), false);
+                Lines.stroke(1f);
+                Draw.reset();
+                int skippedArrows = 0;
+                if(Lod.l1){
+                    int dist = Math.max(Math.abs(other.x - tile.x), Math.abs(other.y - tile.y)) - 1;
+                    skippedArrows = Math.max(0, (int)(dist * tilesize / arrowSpacing));
+                }
+                RenderOptimizer.recordSavedDraws(2 + skippedArrows);
+                return;
+            }
 
             if(pulse){
                 Draw.color(Color.white, Color.black, Mathf.absin(Time.time, 6f, 0.07f));
             }
 
-            float warmup = hasPower ? this.warmup : 1f;
-
-            Draw.alpha((fadeIn ? Math.max(warmup, 0.25f) : 1f) * Renderer.bridgeOpacity);
+            Draw.alpha(alpha);
 
             Draw.rect(endRegion, x, y, i * 90 + 90);
             Draw.rect(endRegion, other.drawx(), other.drawy(), i * 90 + 270);
@@ -413,12 +697,13 @@ public class ItemBridge extends Block{
             y + Tmp.v1.y,
             other.worldx() - Tmp.v1.x,
             other.worldy() - Tmp.v1.y, false);
+            Lines.stroke(1f);
 
             int dist = Math.max(Math.abs(other.x - tile.x), Math.abs(other.y - tile.y)) - 1;
 
             Draw.color();
 
-            if(Lod.l1){
+            if(RenderOptimizer.shouldDrawBridgeArrows()){
                 int arrows = (int)(dist * tilesize / arrowSpacing), dx = Geometry.d4x(i), dy = Geometry.d4y(i);
 
                 for(int a = 0; a < arrows; a++){
@@ -428,6 +713,9 @@ public class ItemBridge extends Block{
                     y + dy * (tilesize / 2f + a * arrowSpacing + arrowOffset),
                     i * 90f);
                 }
+            }else if(Lod.l1){
+                int skippedArrows = (int)(dist * tilesize / arrowSpacing);
+                if(skippedArrows > 0) RenderOptimizer.recordSavedDraws(skippedArrows);
             }
 
             Draw.reset();
@@ -435,7 +723,7 @@ public class ItemBridge extends Block{
 
         @Override
         public boolean acceptItem(Building source, Item item){
-            return hasItems && team == source.team && items.total() < itemCapacity && checkAccept(source, world.tile(link)) && (!noAcceptDisabled || enabled);
+            return hasItems && team == source.team && items.total() < itemCapacity && checkAccept(source, resolveValidLink()) && (!noAcceptDisabled || enabled);
         }
 
         @Override
@@ -448,13 +736,13 @@ public class ItemBridge extends Block{
             return
                 hasLiquids && team == source.team && (!noAcceptDisabled || enabled) &&
                 (liquids.current() == liquid || liquids.get(liquids.current()) < 0.2f) &&
-                checkAccept(source, world.tile(link));
+                checkAccept(source, resolveValidLink());
         }
 
         protected boolean checkAccept(Building source, Tile link){
             if(tile == null || linked(source)) return true;
 
-            if(linkValid(tile, link)){
+            if(link != null && ((link == cachedLinkTile && cachedLinkValid && cachedLinkPos == this.link && cachedLinkBuild != null && link.build == cachedLinkBuild && cachedLinkBuild.team == team && cachedLinkBuild.link != tile.pos()) || linkValid(tile, link))){
                 int rel = relativeTo(link);
                 var facing = Edges.getFacingEdge(source, this);
                 int rel2 = facing == null ? -1 : relativeTo(facing);
@@ -475,7 +763,7 @@ public class ItemBridge extends Block{
         }
 
         protected boolean linked(Building source){
-            return source instanceof ItemBridgeBuild && linkValid(source.tile, tile) && ((ItemBridgeBuild)source).link == pos();
+            return source instanceof ItemBridgeBuild b && b.link == pos() && linkValid(source.tile, tile);
         }
 
         @Override
@@ -484,8 +772,8 @@ public class ItemBridge extends Block{
         }
 
         protected boolean checkDump(Building to){
-            Tile other = world.tile(link);
-            if(!linkValid(tile, other)){
+            Tile other = resolveValidLink();
+            if(other == null){
                 Tile edge = Edges.getFacingEdge(to.tile, tile);
                 int i = relativeTo(edge.x, edge.y);
 
@@ -546,6 +834,7 @@ public class ItemBridge extends Block{
             if(revision >= 1){
                 wasMoved = moved = read.bool();
             }
+            invalidateLinkCache();
         }
     }
 }

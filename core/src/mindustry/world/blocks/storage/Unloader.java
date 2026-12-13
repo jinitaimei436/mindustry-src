@@ -9,6 +9,7 @@ import arc.util.io.*;
 import arc.util.pooling.*;
 import arc.util.pooling.Pool.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.core.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
 import mindustry.type.*;
@@ -17,6 +18,7 @@ import mindustry.world.blocks.*;
 import mindustry.world.blocks.storage.CoreBlock.*;
 import mindustry.world.blocks.storage.StorageBlock.*;
 import mindustry.world.meta.*;
+import mindustry.world.modules.*;
 
 import java.util.*;
 
@@ -89,47 +91,77 @@ public class Unloader extends Block{
         }
     }
 
+    private static void sortPossibleBlocks(ContainerStat[] items, int size){
+        for(int i = 1; i < size; i++){
+            ContainerStat key = items[i];
+            int j = i - 1;
+            while(j >= 0 && BuildingHotspotHelper.compareUnloaderStats(
+                items[j].notStorage, items[j].canUnload, items[j].canLoad, items[j].loadFactor, items[j].lastUsed,
+                key.notStorage, key.canUnload, key.canLoad, key.loadFactor, key.lastUsed
+            ) > 0){
+                items[j + 1] = items[j];
+                j--;
+            }
+            items[j + 1] = key;
+        }
+    }
+
     public class UnloaderBuild extends Building{
         public float unloadTimer = 0f;
         public int rotations = 0;
         public Item sortItem = null;
         public ContainerStat dumpingFrom, dumpingTo;
         public final Seq<ContainerStat> possibleBlocks = new Seq<>(ContainerStat.class);
+        private transient int lastProviders, lastReceivers, lastProviderIdx, lastReceiverIdx;
+        private transient int idleBackoff;
 
-        protected final Comparator<ContainerStat> comparator = (x, y) -> {
-            //sort so it gives priority for blocks that can only either receive or give (not both), and then by load, and then by last use
-            //highest = unload from, lowest = unload to
-            int unloadCore = Boolean.compare(!x.notStorage, !y.notStorage); //priority to core and core containers always
-            if(unloadCore != 0) return unloadCore;
-            int unloadPriority = Boolean.compare(x.canUnload && !x.canLoad, y.canUnload && !y.canLoad); //priority to receive if it cannot give
-            if(unloadPriority != 0) return unloadPriority;
-            int loadPriority = Boolean.compare(x.canUnload || !x.canLoad, y.canUnload || !y.canLoad); //priority to give if it cannot receive
-            if(loadPriority != 0) return loadPriority;
-            int loadFactor = Float.compare(x.loadFactor, y.loadFactor);
-            if(loadFactor != 0) return loadFactor;
-            return Integer.compare(y.lastUsed, x.lastUsed); //inverted
-        };
+        protected final Comparator<ContainerStat> comparator = (x, y) -> BuildingHotspotHelper.compareUnloaderStats(
+            x.notStorage, x.canUnload, x.canLoad, x.loadFactor, x.lastUsed,
+            y.notStorage, y.canUnload, y.canLoad, y.loadFactor, y.lastUsed
+        );
 
         private boolean isPossibleItem(Item item){
-            boolean hasProvider = false,
-            hasReceiver = false,
-            isDistinct = false;
+            int providers = 0, receivers = 0;
+            int providerIdx = -1, receiverIdx = -1;
 
             var pbi = possibleBlocks.items;
-            for(int i = 0, l = possibleBlocks.size; i < l; i++){
+            int l = possibleBlocks.size;
+
+            //Check providers first via cheap ItemModule lookup; skip acceptItem() virtual calls if nobody holds the item.
+            for(int i = 0; i < l; i++){
                 var pb = pbi[i];
                 var other = pb.building;
-
-                //set the stats of buildings in possibleBlocks while we are at it
-                pb.canLoad = pb.notStorage && other.acceptItem(this, item);
-                pb.canUnload = other.canUnload() && other.items != null && other.items.has(item);
-
-                //thats also handling framerate issues and slow conveyor belts, to avoid skipping items if nulloader
-                isDistinct |= (hasProvider && pb.canLoad) || (hasReceiver && pb.canUnload);
-                hasProvider |= pb.canUnload;
-                hasReceiver |= pb.canLoad;
+                boolean canUnload = other.canUnload() && other.items != null && other.items.has(item);
+                pb.canUnload = canUnload;
+                if(canUnload){
+                    providers++;
+                    providerIdx = i;
+                }
             }
-            return isDistinct;
+
+            if(providers == 0){
+                lastProviders = 0;
+                lastReceivers = 0;
+                lastProviderIdx = -1;
+                lastReceiverIdx = -1;
+                return false;
+            }
+
+            for(int i = 0; i < l; i++){
+                var pb = pbi[i];
+                boolean canLoad = pb.notStorage && pb.building.acceptItem(this, item);
+                pb.canLoad = canLoad;
+                if(canLoad){
+                    receivers++;
+                    receiverIdx = i;
+                }
+            }
+
+            lastProviders = providers;
+            lastReceivers = receivers;
+            lastProviderIdx = providerIdx;
+            lastReceiverIdx = receiverIdx;
+            return BuildingHotspotHelper.hasDistinctProviderAndReceiver(providers, receivers, providerIdx, receiverIdx);
         }
 
         @Override
@@ -137,6 +169,7 @@ public class Unloader extends Block{
             //filter all blocks in the proximity that will never be able to trade items
 
             super.onProximityUpdate();
+            idleBackoff = 0;
             Pools.freeAll(possibleBlocks, true);
             possibleBlocks.clear();
 
@@ -163,52 +196,129 @@ public class Unloader extends Block{
 
         @Override
         public void updateTile(){
-            if(((unloadTimer += delta()) < speed) || (possibleBlocks.size < 2)) return;
+            int pbs = possibleBlocks.size;
+            if(pbs < 2){
+                unloadTimer += delta();
+                idleBackoff = 0;
+                return;
+            }
+            if(idleBackoff > 0){
+                if(LogicOptimizer.isEnabled()){
+                    unloadTimer = Math.min(unloadTimer + delta(), speed);
+                    idleBackoff--;
+                    LogicOptimizer.recordBackoffSkip();
+                    return;
+                }
+                idleBackoff = 0;
+            }
+            if((unloadTimer += delta()) < speed) return;
+            var pbi = possibleBlocks.items;
             Item item = null;
 
             if(sortItem != null){
                 if(isPossibleItem(sortItem)) item = sortItem;
             }else{
-                //selects the next item for nulloaders
-                //inspired of nextIndex() but for all "proximity" (possibleBlocks) at once, and also way more powerful
-                for(int i = 0, l = allItems.length; i < l; i++){
-                    int id = (rotations + i + 1) % l;
-                    var possibleItem = allItems[id];
+                //Pre-check adjacent blocks before scanning allItems: skip immediately when no provider has items or no receiver exists.
+                int nonEmptyProviders = 0;
+                int singleProviderIdx = -1;
+                boolean hasAnyReceiverCandidate = false;
+                for(int i = 0; i < pbs; i++){
+                    var pb = pbi[i];
+                    if(pb.notStorage) hasAnyReceiverCandidate = true;
+                    var other = pb.building;
+                    if(other.canUnload() && other.items != null && other.items.total() > 0){
+                        nonEmptyProviders++;
+                        singleProviderIdx = i;
+                    }
+                }
 
-                    if(isPossibleItem(possibleItem)){
-                        item = possibleItem;
-                        break;
+                if(nonEmptyProviders > 0 && hasAnyReceiverCandidate){
+                    ItemModule singleProviderItems = nonEmptyProviders == 1 ? pbi[singleProviderIdx].building.items : null;
+                    //selects the next item for nulloaders
+                    //inspired of nextIndex() but for all "proximity" (possibleBlocks) at once, and also way more powerful
+                    for(int i = 0, l = allItems.length; i < l; i++){
+                        int id = (rotations + i + 1) % l;
+                        var possibleItem = allItems[id];
+                        if(singleProviderItems != null && !singleProviderItems.has(possibleItem)) continue;
+
+                        if(isPossibleItem(possibleItem)){
+                            item = possibleItem;
+                            break;
+                        }
                     }
                 }
             }
 
             if(item != null){
                 rotations = item.id; //next rotation for nulloaders //TODO maybe if(sortItem == null)
-                var pbi = possibleBlocks.items;
-                int pbs = possibleBlocks.size;
 
-                for(int i = 0; i < pbs; i++){
-                    var pb = pbi[i];
-                    var other = pb.building;
-                    int maxAccepted = other.getMaximumAccepted(item);
-                    pb.loadFactor = maxAccepted == 0 || other.items == null ? 0 : other.items.get(item) / (float)maxAccepted;
-                    pb.lastUsed = (pb.lastUsed + 1) % Integer.MAX_VALUE; //increment the priority if not used
+                if(lastProviders == 1 && lastReceivers == 1){
+                    //Unique distinct provider and receiver: skip loadFactor calculation and sorting completely.
+                    for(int i = 0; i < pbs; i++){
+                        var pb = pbi[i];
+                        pb.lastUsed = (pb.lastUsed + 1) % Integer.MAX_VALUE;
+                    }
+                    unloadSinglePair(item, pbi[lastProviderIdx], pbi[lastReceiverIdx]);
+                }else{
+                    for(int i = 0; i < pbs; i++){
+                        var pb = pbi[i];
+                        var other = pb.building;
+                        int maxAccepted = other.getMaximumAccepted(item);
+                        pb.loadFactor = maxAccepted == 0 || other.items == null ? 0f : other.items.get(item) / (float)maxAccepted;
+                        pb.lastUsed = (pb.lastUsed + 1) % Integer.MAX_VALUE; //increment the priority if not used
+                    }
+
+                    if(pbs <= 8){
+                        sortPossibleBlocks(pbi, pbs);
+                    }else{
+                        possibleBlocks.sort(comparator);
+                    }
+                    unloadAccumulate(item, true);
                 }
-
-                possibleBlocks.sort(comparator);
-                unloadAccumulate(item);
             }else{
                 unloadTimer = Math.min(unloadTimer, speed);
+                int backoff = LogicOptimizer.getIdleUnloaderBackoffFrames();
+                if(backoff > 0){
+                    idleBackoff = backoff;
+                }
+            }
+        }
+
+        private void unloadSinglePair(Item item, ContainerStat fromStat, ContainerStat toStat){
+            dumpingFrom = fromStat;
+            dumpingTo = toStat;
+            var from = fromStat.building;
+            var to = toStat.building;
+
+            //First iteration is already verified by isPossibleItem(), and fromStat.canLoad is guaranteed false.
+            to.handleItem(this, item);
+            from.removeStack(item, 1);
+            toStat.lastUsed = fromStat.lastUsed = 0;
+            unloadTimer -= speed;
+
+            while(unloadTimer >= speed){
+                if(!to.acceptItem(this, item) || !from.canUnload() || from.items == null || !from.items.has(item)){
+                    break;
+                }
+                to.handleItem(this, item);
+                from.removeStack(item, 1);
+                toStat.lastUsed = fromStat.lastUsed = 0;
+                unloadTimer -= speed;
             }
         }
 
         //allow dumping regardless of framerate. The expensive checks such as isPossibleItem() are still dependant on update()
         public void unloadAccumulate(Item item){
+            unloadAccumulate(item, false);
+        }
+
+        private void unloadAccumulate(Item item, boolean freshStats){
             if(item == null) return;
 
             boolean any = false;
             var pbi = possibleBlocks.items;
             int pbs = possibleBlocks.size;
+            boolean firstIter = freshStats;
 
             while(unloadTimer >= speed){
                 dumpingTo = null;
@@ -217,7 +327,7 @@ public class Unloader extends Block{
                 //choose the building to accept the item
                 for(int i = 0; i < pbs; i++){
                     var pb = pbi[i];
-                    if(pb.canLoad && pb.building.acceptItem(this, item)){
+                    if(pb.canLoad && (firstIter || pb.building.acceptItem(this, item))){
                         dumpingTo = pb;
                         break;
                     }
@@ -226,7 +336,7 @@ public class Unloader extends Block{
                 //choose the building to take the item from
                 for(int i = pbs - 1; i >= 0; i--){
                     var pb = pbi[i];
-                    if(pb.canUnload && pb.building.canUnload() && pb.building.items != null && pb.building.items.has(item)){
+                    if(pb.canUnload && (firstIter || (pb.building.canUnload() && pb.building.items != null && pb.building.items.has(item)))){
                         dumpingFrom = pb;
                         break;
                     }
@@ -237,10 +347,13 @@ public class Unloader extends Block{
                 var from = dumpingFrom.building;
                 var to = dumpingTo.building;
 
-                int fromMax = from.getMaximumAccepted(item);
-                int toMax = to.getMaximumAccepted(item);
-                dumpingFrom.loadFactor = fromMax == 0 || from.items == null ? 0f : from.items.get(item) / (float)fromMax;
-                dumpingTo.loadFactor = toMax == 0 || to.items == null ? 0f : to.items.get(item) / (float)toMax;
+                if(!firstIter){
+                    int fromMax = from.getMaximumAccepted(item);
+                    int toMax = to.getMaximumAccepted(item);
+                    dumpingFrom.loadFactor = fromMax == 0 || from.items == null ? 0f : from.items.get(item) / (float)fromMax;
+                    dumpingTo.loadFactor = toMax == 0 || to.items == null ? 0f : to.items.get(item) / (float)toMax;
+                }
+                firstIter = false;
 
                 //trade the items
                 if(dumpingFrom.loadFactor != dumpingTo.loadFactor || !dumpingFrom.canLoad){
@@ -256,6 +369,12 @@ public class Unloader extends Block{
 
             if(!any){
                 unloadTimer = Math.min(unloadTimer, speed);
+                if(freshStats){
+                    int backoff = LogicOptimizer.getIdleUnloaderBackoffFrames();
+                    if(backoff > 0){
+                        idleBackoff = backoff;
+                    }
+                }
             }
         }
 
@@ -277,6 +396,7 @@ public class Unloader extends Block{
         @Override
         public void configured(Unit builder, Object value){
             super.configured(builder, value);
+            idleBackoff = 0;
 
             if(!headless) recache();
         }
@@ -307,6 +427,7 @@ public class Unloader extends Block{
             super.read(read, revision);
             int id = revision == 1 ? read.s() : read.b();
             sortItem = id == -1 ? null : content.item(id);
+            idleBackoff = 0;
         }
     }
 }

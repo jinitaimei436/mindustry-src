@@ -1,6 +1,7 @@
 package mindustry.entities;
 
 import arc.*;
+import arc.struct.*;
 import arc.util.*;
 import mindustry.content.*;
 import mindustry.game.EventType.*;
@@ -79,5 +80,17 @@ public class Fires{
         if(fire.tile != null){
             set(fire.tile, fire);
         }
+    }
+
+    public static boolean any(){
+        return world != null && world.tiles != null && world.tiles.activeFireCount() > 0;
+    }
+
+    public static int activeCount(){
+        return world != null && world.tiles != null ? world.tiles.activeFireCount() : 0;
+    }
+
+    public static @Nullable IntSeq activeTileIndices(){
+        return world != null && world.tiles != null ? world.tiles.activeFireIndices() : null;
     }
 }

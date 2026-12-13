@@ -178,17 +178,27 @@ public class DirectionBridge extends Block{
             Draw.color();
             Draw.alpha(Renderer.bridgeOpacity);
         }
+        boolean drawDetail = RenderOptimizer.shouldDrawBridgeEndCaps();
         if(bridgeBotRegion.found()){
-            Draw.color(0.4f, 0.4f, 0.4f, 0.4f * Renderer.bridgeOpacity);
-            Draw.rect(bridgeBotRegion, cx, cy, len, bridgeBotRegion.height * bridgeBotRegion.scl(), angle);
-            Draw.reset();
+            if(drawDetail){
+                Draw.color(0.4f, 0.4f, 0.4f, 0.4f * Renderer.bridgeOpacity);
+                Draw.rect(bridgeBotRegion, cx, cy, len, bridgeBotRegion.height * bridgeBotRegion.scl(), angle);
+                Draw.reset();
+            }else{
+                RenderOptimizer.recordSavedDraws(1);
+            }
         }
         Draw.alpha(Renderer.bridgeOpacity);
 
-        if(Lod.l1){
+        if(RenderOptimizer.shouldDrawBridgeArrows()){
             Draw.alpha(Lod.alpha1);
             for(float i = 6f; i <= len + size * tilesize - 5f; i += 5f){
                 Draw.rect(arrowRegion, x1 + Geometry.d4x(rotation) * i, y1 + Geometry.d4y(rotation) * i, angle);
+            }
+        }else if(Lod.l1){
+            float arrowSpan = len + size * tilesize - 11f;
+            if(arrowSpan >= 0f){
+                RenderOptimizer.recordSavedDraws((int)(arrowSpan / 5f) + 1);
             }
         }
 
@@ -217,8 +227,16 @@ public class DirectionBridge extends Block{
 
         @Override
         public void draw(){
+            if(!RenderOptimizer.shouldDrawBridgeSpan()){
+                if(lastLink != null) RenderOptimizer.recordSavedDraws(2);
+                return;
+            }
             var link = findLink();
             if(link != null){
+                if(!RenderOptimizer.isSegmentInViewport(x, y, link.x, link.y, size * tilesize)){
+                    RenderOptimizer.recordSavedDraws(2);
+                    return;
+                }
                 Draw.z(Layer.power - 1);
                 drawBridge(rotation, x, y, link.x, link.y, null);
             }

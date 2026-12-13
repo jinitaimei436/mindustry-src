@@ -10,7 +10,6 @@ import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
-import mindustry.core.parallel.*;
 import mindustry.entities.*;
 import mindustry.game.*;
 import mindustry.gen.*;
@@ -156,24 +155,6 @@ public class RepairTurret extends Block{
         public Vec2 offset = new Vec2(), lastEnd = new Vec2();
         public float strength, rotation = 90;
 
-        // Transient Render-Overlap pre-solved damaged-ally unit cache (main thread only).
-        private transient @Nullable Unit parallelTarget;
-        private transient long parallelTargetUpdateId = -1L;
-        private transient boolean parallelTargetEmptySafe = false;
-        private transient int parallelSnapUnitEpoch = 0;
-        private transient float parallelNextSearchTime = 0f;
-
-        public float getParallelNextSearchTime(){
-            return parallelNextSearchTime;
-        }
-
-        public void setParallelPreSolvedTarget(long updateId, @Nullable Unit resolvedTarget, boolean emptySafe, int snapUnitEpoch){
-            this.parallelTargetUpdateId = updateId;
-            this.parallelTarget = resolvedTarget;
-            this.parallelTargetEmptySafe = emptySafe;
-            this.parallelSnapUnitEpoch = snapUnitEpoch;
-        }
-
         @Override
         public float buildRotation(){
             return rotation;
@@ -231,28 +212,8 @@ public class RepairTurret extends Block{
             strength = Mathf.lerpDelta(strength, healed ? 1f : 0f, 0.08f * Time.delta);
 
             if(timer(timerTarget, 20)){
-                parallelNextSearchTime = Time.time + 20f;
                 rect.setSize(repairRadius * 2).setCenter(x, y);
-
-                if(state != null && parallelTargetUpdateId == state.updateId){
-                    Unit pre = parallelTarget;
-                    boolean emptySafe = parallelTargetEmptySafe;
-                    int snapUnitEpoch = parallelSnapUnitEpoch;
-                    parallelTarget = null;
-                    parallelTargetUpdateId = -1L;
-                    parallelTargetEmptySafe = false;
-
-                    if(pre != null && !pre.dead() && pre.isValid() && pre.team == team && pre.damaged()
-                        && pre.within(x, y, repairRadius + pre.hitSize / 2f)){
-                        target = pre;
-                    }else if(emptySafe && ParallelTargetSolver.isUnitNegativeCacheSafe(snapUnitEpoch)){
-                        target = null;
-                    }else{
-                        target = Units.closest(team, x, y, repairRadius, Unit::damaged);
-                    }
-                }else{
-                    target = Units.closest(team, x, y, repairRadius, Unit::damaged);
-                }
+                target = Units.closest(team, x, y, repairRadius, Unit::damaged);
             }
         }
 

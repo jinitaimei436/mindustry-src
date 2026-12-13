@@ -161,6 +161,7 @@ public class ItemTurret extends Turret{
 
             if(totalAmmo == 0){
                 Events.fire(Trigger.resupplyTurret);
+                idleBackoff = 0;
             }
 
             BulletType type = ammoTypes.get(item);

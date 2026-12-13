@@ -10,7 +10,6 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.core.PerfDetailProfiler;
-import mindustry.core.parallel.*;
 
 import static mindustry.Vars.*;
 
@@ -24,78 +23,6 @@ public class LightRenderer{
     private Seq<CircleLight> circles = new Seq<>(CircleLight.class);
     private int circleIndex = 0;
     private TextureRegion circleRegion;
-
-    // Phase 8: pre-allocated per-lane packed quad vertex buffers for parallel circle-light preprocessing.
-    private final Rect parallelViewport = new Rect();
-    private float[][] parallelVertBuffers = new float[0][];
-    private int[] parallelVertCounts = new int[0];
-    private float parallelMinX, parallelMinY, parallelMaxX, parallelMaxY;
-    private float parallelU, parallelV, parallelU2, parallelV2;
-    private boolean parallelCirclesUsedFallback;
-
-    private final ParallelExecutorEngine.IntSliceTask parallelCircleSliceTask = new ParallelExecutorEngine.IntSliceTask(){
-        @Override
-        public void run(int workerIndex, int startInclusive, int endExclusive){
-            float minX = parallelMinX;
-            float minY = parallelMinY;
-            float maxX = parallelMaxX;
-            float maxY = parallelMaxY;
-            float u = parallelU;
-            float v = parallelV;
-            float u2 = parallelU2;
-            float v2 = parallelV2;
-
-            float[] out = parallelVertBuffers[workerIndex];
-            if(out == null){
-                out = ParallelLightBatchCore.ensureFloatCapacity(null, 0, ParallelLightBatchCore.FLOATS_PER_QUAD);
-                parallelVertBuffers[workerIndex] = out;
-            }
-            int count = 0;
-
-            for(int i = startInclusive; i < endExclusive; i++){
-                CircleLight cir = circles.get(i);
-                if(cir == null) continue;
-                if(!ParallelLightBatchCore.isCircleVisible(cir.x, cir.y, cir.radius, minX, minY, maxX, maxY)){
-                    continue;
-                }
-                if(out.length < count + ParallelLightBatchCore.FLOATS_PER_QUAD){
-                    out = ParallelLightBatchCore.ensureFloatCapacity(out, count, count + ParallelLightBatchCore.FLOATS_PER_QUAD);
-                    parallelVertBuffers[workerIndex] = out;
-                }
-                count = ParallelLightBatchCore.writeCircleQuad(
-                    out,
-                    count,
-                    cir.x,
-                    cir.y,
-                    cir.radius,
-                    cir.color,
-                    u,
-                    v,
-                    u2,
-                    v2
-                );
-            }
-            parallelVertCounts[workerIndex] = count;
-        }
-    };
-
-    private final Runnable parallelCircleFallbackTask = new Runnable(){
-        @Override
-        public void run(){
-            parallelCirclesUsedFallback = true;
-            clearParallelVertCounts();
-            drawCirclesSerial();
-        }
-    };
-
-    public LightRenderer(){
-        ParallelFrameScheduler.registerDrainHook(new Runnable(){
-            @Override
-            public void run(){
-                resetParallelBuffers();
-            }
-        });
-    }
 
     public void add(Runnable run){
         if(!enabled()) return;
@@ -307,75 +234,6 @@ public class LightRenderer{
     }
 
     private void drawCircles(){
-        int count = Math.min(circleIndex, circles.size);
-        if(count <= 0) return;
-
-        if(circleRegion != null
-            && circleRegion.texture != null
-            && Core.camera != null
-            && ParallelFrameScheduler.isSubsystemActive(ParallelConfigPolicy.SUBSYSTEM_DRAW_CULL)){
-            int barrierWorkers = ParallelFrameScheduler.getBarrierWorkerCount();
-            int activeLanes = ParallelLightBatchCore.computeActiveLanes(count, barrierWorkers);
-            if(activeLanes > 1){
-                Core.camera.bounds(parallelViewport);
-                float pad = (float)scaling;
-                float minX = parallelViewport.x - pad;
-                float minY = parallelViewport.y - pad;
-                float maxX = parallelViewport.x + parallelViewport.width + pad;
-                float maxY = parallelViewport.y + parallelViewport.height + pad;
-                if(!Float.isNaN(minX) && !Float.isNaN(minY) && !Float.isNaN(maxX) && !Float.isNaN(maxY)
-                    && minX <= maxX && minY <= maxY){
-                    int requiredLanes = Math.max(activeLanes, 1 + barrierWorkers);
-                    int maxItemsPerLane = (count + activeLanes - 1) / activeLanes;
-                    ensureParallelLaneCapacity(requiredLanes, maxItemsPerLane * ParallelLightBatchCore.FLOATS_PER_QUAD);
-                    clearParallelVertCounts();
-
-                    parallelMinX = minX;
-                    parallelMinY = minY;
-                    parallelMaxX = maxX;
-                    parallelMaxY = maxY;
-                    parallelU = circleRegion.u;
-                    parallelV = circleRegion.v;
-                    parallelU2 = circleRegion.u2;
-                    parallelV2 = circleRegion.v2;
-                    parallelCirclesUsedFallback = false;
-
-                    try{
-                        boolean dispatched = ParallelFrameScheduler.dispatchAndAwait(
-                            ParallelConfigPolicy.SUBSYSTEM_DRAW_CULL,
-                            count,
-                            ParallelLightBatchCore.MIN_CIRCLES_PER_WORKER,
-                            parallelCircleSliceTask,
-                            parallelCircleFallbackTask
-                        );
-
-                        if(dispatched && !parallelCirclesUsedFallback){
-                            Texture tex = circleRegion.texture;
-                            for(int lane = 0; lane < parallelVertCounts.length; lane++){
-                                int totalFloats = parallelVertCounts[lane];
-                                if(totalFloats <= 0) continue;
-                                float[] verts = parallelVertBuffers[lane];
-                                if(verts == null) continue;
-                                int offset = 0;
-                                while(offset < totalFloats){
-                                    int chunk = Math.min(ParallelLightBatchCore.MAX_FLOATS_PER_SUBMIT, totalFloats - offset);
-                                    Draw.vert(tex, verts, offset, chunk);
-                                    offset += chunk;
-                                }
-                            }
-                        }
-                    }finally{
-                        clearParallelVertCounts();
-                    }
-                    return;
-                }
-            }
-        }
-
-        drawCirclesSerial();
-    }
-
-    private void drawCirclesSerial(){
         if(circleRegion == null) return;
         int count = Math.min(circleIndex, circles.size);
         for(int i = 0; i < count; i++){
@@ -384,32 +242,6 @@ public class LightRenderer{
             Draw.color(cir.color);
             Draw.rect(circleRegion, cir.x, cir.y, cir.radius * 2, cir.radius * 2);
         }
-    }
-
-    private void ensureParallelLaneCapacity(int requiredLanes, int floatsPerLane){
-        if(parallelVertBuffers.length < requiredLanes){
-            float[][] nextBufs = new float[requiredLanes][];
-            int[] nextCounts = new int[requiredLanes];
-            for(int i = 0; i < parallelVertBuffers.length; i++){
-                nextBufs[i] = parallelVertBuffers[i];
-            }
-            parallelVertBuffers = nextBufs;
-            parallelVertCounts = nextCounts;
-        }
-        for(int i = 0; i < requiredLanes; i++){
-            parallelVertBuffers[i] = ParallelLightBatchCore.ensureFloatCapacity(parallelVertBuffers[i], floatsPerLane);
-        }
-    }
-
-    private void clearParallelVertCounts(){
-        for(int i = 0; i < parallelVertCounts.length; i++){
-            parallelVertCounts[i] = 0;
-        }
-    }
-
-    private void resetParallelBuffers(){
-        parallelVertBuffers = new float[0][];
-        parallelVertCounts = new int[0];
     }
 
     static class CircleLight{

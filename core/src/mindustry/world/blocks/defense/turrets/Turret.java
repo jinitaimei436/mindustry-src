@@ -13,7 +13,6 @@ import arc.util.io.*;
 import mindustry.audio.*;
 import mindustry.content.*;
 import mindustry.core.*;
-import mindustry.core.parallel.*;
 import mindustry.ctype.*;
 import mindustry.entities.*;
 import mindustry.entities.Units.*;
@@ -116,13 +115,6 @@ public class Turret extends ReloadTurret{
     public Boolf<Unit> unitFilter = u -> true;
     /** Filter for types of buildings to attack. */
     public Boolf<Building> buildingFilter = b -> targetUnderBlocks || !b.block.underBullets;
-    /** Identity references captured at construction so custom/mod filter overrides auto-fallback to vanilla targeting. */
-    private final Boolf<Unit> defaultUnitFilter = unitFilter;
-    private final Boolf<Building> defaultBuildingFilter = buildingFilter;
-
-    public boolean hasDefaultTargetFilters(){
-        return unitFilter == defaultUnitFilter && buildingFilter == defaultBuildingFilter;
-    }
 
     /** Color of heat region drawn on top (if found) */
     public Color heatColor = Pal.turretHeat;
@@ -312,6 +304,8 @@ public class Turret extends ReloadTurret{
         public @Nullable SoundLoop soundLoop = (loopSound == Sounds.none ? null : new SoundLoop(loopSound, loopSoundVolume));
 
         float lastRangeChange;
+        protected transient int idleBackoff;
+        private transient @Nullable Team lastIdleTeam;
 
         @Override
         public void remove(){
@@ -397,6 +391,7 @@ public class Turret extends ReloadTurret{
                 targetPos.set(World.unconv((float)p1), World.unconv((float)p2));
                 logicControlTime = logicControlCooldown;
                 logicShooting = !Mathf.zero(p3);
+                idleBackoff = 0;
             }
 
             super.control(type, p1, p2, p3, p4);
@@ -407,6 +402,7 @@ public class Turret extends ReloadTurret{
             if(type == LAccess.shootp && (unit == null || !unit.isPlayer())){
                 logicControlTime = logicControlCooldown;
                 logicShooting = !Mathf.zero(p2);
+                idleBackoff = 0;
 
                 if(p1 instanceof Posc pos){
                     targetPosition(pos);
@@ -500,8 +496,52 @@ public class Turret extends ReloadTurret{
             }
         }
 
+        private boolean areRecoilsZero(){
+            if(recoils <= 0) return true;
+            if(curRecoils == null) return false;
+            for(int i = 0; i < recoils; i++){
+                if(curRecoils[i] > 0.0001f) return false;
+            }
+            return true;
+        }
+
+        protected boolean canContinueIdleBackoff(){
+            return true;
+        }
+
+        protected boolean canEnterIdleBackoff(){
+            return target == null
+                && !alwaysShooting && !wasShooting && !isShooting
+                && !controlled() && !logicControlled() && !charging()
+                && warmupHold <= 0f
+                && shootWarmup <= 0.0001f
+                && curRecoil <= 0.0001f
+                && heat <= 0.0001f
+                && charge <= 0.0001f
+                && logicControlTime <= 0f
+                && activationTimer <= 0f
+                && heatRequirement <= 0f
+                && soundLoop == null
+                && !state.rules.fog
+                && reloadCounter >= reload
+                && areRecoilsZero()
+                && canContinueIdleBackoff();
+        }
+
         @Override
         public void updateTile(){
+            if(idleBackoff > 0){
+                if(LogicOptimizer.isEnabled() && target == null && team == lastIdleTeam
+                    && !alwaysShooting && !controlled() && !logicControlled() && !charging()
+                    && activationTimer <= 0f && reloadCounter >= reload && !state.rules.fog
+                    && canContinueIdleBackoff()){
+                    idleBackoff--;
+                    LogicOptimizer.recordBackoffSkip();
+                    return;
+                }
+                idleBackoff = 0;
+            }
+
             if(!validateTarget()) target = null;
             isShooting = alwaysShooting || (unit.controller() instanceof Player ? unit.isShooting() : logicControlled() ? logicShooting : target != null);
 
@@ -543,7 +583,11 @@ public class Turret extends ReloadTurret{
             unit.tile(this);
             unit.rotation(rotation);
             unit.team(team);
-            recoilOffset.trns(rotation, -Mathf.pow(curRecoil, recoilPow) * recoil);
+            if(curRecoil == 0f && recoilPow > 0f){
+                recoilOffset.setZero();
+            }else{
+                recoilOffset.trns(rotation, -Mathf.pow(curRecoil, recoilPow) * recoil);
+            }
 
             if(logicControlTime > 0){
                 logicControlTime -= Time.delta;
@@ -579,7 +623,6 @@ public class Turret extends ReloadTurret{
                 float searchInterval = targetSearchInterval();
                 if(timer(timerTarget, searchInterval)){
                     findTarget();
-                    parallelNextSearchTime = Time.time + targetSearchInterval();
                 }
 
                 if(validateTarget()){
@@ -621,12 +664,25 @@ public class Turret extends ReloadTurret{
                     updateShooting();
                 }
             }
+
+            int backoff = LogicOptimizer.getIdleTurretBackoffFrames();
+            if(backoff > 0 && canEnterIdleBackoff()){
+                int maxSafeBackoff = Math.max(0, (int)(targetSearchInterval() * 0.5f) - 1);
+                int effectiveBackoff = Math.min(backoff, maxSafeBackoff);
+                if(effectiveBackoff > 0){
+                    idleBackoff = effectiveBackoff;
+                    lastIdleTeam = team;
+                }
+            }
         }
 
         @Override
         public void handleLiquid(Building source, Liquid liquid, float amount){
             if(coolant != null && liquids.currentAmount() <= 0.001f){
                 Events.fire(Trigger.turretCool);
+            }
+            if(liquids.currentAmount() <= 0.2f){
+                idleBackoff = 0;
             }
 
             super.handleLiquid(source, liquid, amount);
@@ -671,89 +727,8 @@ public class Turret extends ReloadTurret{
             }
         }
 
-        // Transient Render-Overlap pre-solved target cache (populated & consumed on main thread only).
-        private transient @Nullable Posc parallelTarget;
-        private transient byte parallelTargetTier = ParallelTargetSolverCore.TIER_NONE;
-        private transient @Nullable BulletType parallelSnapAmmo;
-        private transient long parallelTargetUpdateId = -1L;
-        private transient boolean parallelTargetEmptySafe = false;
-        private transient int parallelSnapUnitEpoch = 0;
-        private transient int parallelSnapBuildEpoch = 0;
-        private transient int parallelSnapBuildDamageEpoch = 0;
-        private transient float parallelNextSearchTime = 0f;
-
-        public float getParallelNextSearchTime(){
-            return parallelNextSearchTime;
-        }
-
-        public float getParallelSearchInterval(){
-            return targetSearchInterval();
-        }
-
-        public boolean canHealTarget(){
-            return canHeal();
-        }
-
-        public boolean canUseParallelTargeting(){
-            return enabled && activationTimer <= 0f && hasAmmo() && !controlled() && !logicControlled() && !alwaysShooting && hasDefaultTargetFilters();
-        }
-
-        public boolean hasDefaultTargetFilters(){
-            return Turret.this.hasDefaultTargetFilters();
-        }
-
-        public void setParallelPreSolvedTarget(
-            long updateId,
-            @Nullable Posc resolvedTarget,
-            byte tier,
-            boolean emptySafe,
-            @Nullable BulletType snapAmmo,
-            int snapUnitEpoch,
-            int snapBuildEpoch,
-            int snapBuildDamageEpoch
-        ){
-            this.parallelTargetUpdateId = updateId;
-            this.parallelTarget = resolvedTarget;
-            this.parallelTargetTier = tier;
-            this.parallelTargetEmptySafe = emptySafe;
-            this.parallelSnapAmmo = snapAmmo;
-            this.parallelSnapUnitEpoch = snapUnitEpoch;
-            this.parallelSnapBuildEpoch = snapBuildEpoch;
-            this.parallelSnapBuildDamageEpoch = snapBuildDamageEpoch;
-        }
-
         protected void findTarget(){
             float trackRange = trackingRange(), range = range();
-
-            // O(1) Render-Overlap pre-solved target consumption with strict main-thread validation.
-            if(state != null && parallelTargetUpdateId == state.updateId){
-                Posc pre = parallelTarget;
-                byte tier = parallelTargetTier;
-                BulletType snapAmmo = parallelSnapAmmo;
-                boolean emptySafe = parallelTargetEmptySafe;
-                int snapUnitEpoch = parallelSnapUnitEpoch;
-                int snapBuildEpoch = parallelSnapBuildEpoch;
-                int snapBuildDamageEpoch = parallelSnapBuildDamageEpoch;
-                parallelTarget = null;
-                parallelTargetTier = ParallelTargetSolverCore.TIER_NONE;
-                parallelSnapAmmo = null;
-                parallelTargetUpdateId = -1L;
-                parallelTargetEmptySafe = false;
-
-                if(pre != null && ParallelTargetSolver.isTurretCandidateValid(
-                    this, pre, tier, snapAmmo, snapUnitEpoch, snapBuildEpoch, range, trackRange)){
-                    target = pre;
-                    return;
-                }
-                if(emptySafe
-                    && snapAmmo != null
-                    && snapAmmo == peekAmmo()
-                    && hasDefaultTargetFilters()
-                    && ParallelTargetSolver.isNegativeCacheSafe(snapUnitEpoch, snapBuildEpoch, canHeal(), snapBuildDamageEpoch)){
-                    target = null;
-                    return;
-                }
-            }
 
             target = findEnemy(range);
             //find another target within the tracking range, but only if there's nothing else (always prioritize standard target)
@@ -953,6 +928,8 @@ public class Turret extends ReloadTurret{
                 reloadCounter = read.f();
                 rotation = read.f();
             }
+            idleBackoff = 0;
+            lastIdleTeam = null;
         }
 
         @Override

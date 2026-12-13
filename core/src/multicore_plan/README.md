@@ -1,7 +1,7 @@
-# Mindustry 移动端多核异构并行引擎架构规划（v5.0 后续大任务总纲）
+# Mindustry 移动端多核异构并行引擎架构规划（v5.0 后续大任务总纲 · v5.1 已按实测裁撤负收益模块）
 
-> **定位**：本目录（`core/src/multicore_plan/`）为经过源码级可行性复核的**多核并行架构施工总蓝图**，供下一任 AI 与开发者按阶段直接落地。  
-> **前置基线**：本分支已完成 `v5.0` 的紫（`render`）、绿（`buildingUpdate`）、青（`stateUpdate`）三项单核三档优化，并修复了 `Seq.items[i]` 进图闪退与联机注册时序问题。实测表明单核优化已接近上限，手机端呈现“1 核满载、其余 7 核与 GPU 闲置”的典型单线程瓶颈。
+> **v5.1 实测复盘结论（2026-12）**：在 vivo V2417A（8 核移动端，14,827 建筑超大基地）实测表明：每帧全图 SoA 快照捕获（`ParallelWorldSnapshot`）耗时 6.5~8.5 ms，而被并行的剔除/光照/炮塔索敌总占比不足 1 ms，整体呈明显负收益（47.9 ms → 54.8~59.5 ms）。因此在 **v5.1 阶段一** 已下线 `ParallelWorldSnapshot`、`ParallelTargetSolver`、`ParallelBlockCullPlanner`、`ParallelDrawCuller`、`ParallelLightBatchCore`、`TeamTreeParallelPlanner`、`ThreadScratch` 与独立 `StateOptimizer`，仅保留面向 **战术 AI（`TacticalAI`）** 与 **1 秒全球战略求解（`GlobalStrategy`）** 的轻量后台异步池（`ParallelFrameScheduler` 0~2 线程，零每帧快照开销），并将后续优化重心转向建筑热路径算法修复与 `Draw.flush()` 渲染合批降负。
+> **原档说明**：下方内容保留为历史设计归档，供后续架构复盘参考。
 
 ---
 

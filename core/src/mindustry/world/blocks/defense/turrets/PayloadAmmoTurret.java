@@ -110,6 +110,9 @@ public class PayloadAmmoTurret extends Turret{
 
         @Override
         public void handlePayload(Building source, Payload payload){
+            if(payloads.total() == 0){
+                idleBackoff = 0;
+            }
             payloads.add(payload.content());
         }
 

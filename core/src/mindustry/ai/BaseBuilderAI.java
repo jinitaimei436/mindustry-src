@@ -47,10 +47,6 @@ public class BaseBuilderAI{
 
     public BaseBuilderAI(TeamData data){
         this.data = data;
-        if(StateOptimizer.shouldOptimizeMacroAiInternals()){
-            timer.reset(timerStep, StateOptimizer.computeTeamPhaseOffset(data.team.id, placeIntervalMin));
-            timer.reset(timerSpawn, StateOptimizer.computeTeamPhaseOffset(data.team.id, 60f * 6f));
-        }
     }
 
     public void update(){
@@ -58,10 +54,9 @@ public class BaseBuilderAI{
         //fill cores.
         if(data.team.cores().size > 0){
             var core = data.team.cores().first();
-            boolean optMacro = StateOptimizer.shouldOptimizeMacroAiInternals();
             for(Item item : content.items()){
                 int max = core.getMaximumAccepted(item);
-                if(!optMacro || core.items.get(item) != max){
+                if(core.items.get(item) != max){
                     core.items.set(item, max);
                 }
             }
@@ -276,9 +271,6 @@ public class BaseBuilderAI{
     private static Schematic getRotatedSchematic(BasePart part, int rotation){
         if(rotation == 0){
             return part.schematic;
-        }
-        if(!StateOptimizer.shouldOptimizeMacroAiInternals()){
-            return Schematics.rotate(part.schematic, rotation);
         }
         int cacheIdx = rotation + 2;
         if(cacheIdx < 0 || cacheIdx >= 5){

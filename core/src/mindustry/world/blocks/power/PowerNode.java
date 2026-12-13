@@ -192,8 +192,21 @@ public class PowerNode extends PowerBlock{
         float angle1 = Angles.angle(x1, y1, x2, y2),
             vx = Mathf.cosDeg(angle1), vy = Mathf.sinDeg(angle1),
             len1 = size1 * tilesize / 2f - 1.5f, len2 = size2 * tilesize / 2f - 1.5f;
+        float sx = x1 + vx * len1, sy = y1 + vy * len1, ex = x2 - vx * len2, ey = y2 - vy * len2;
 
-        Drawf.laser(laser, laserEnd, laserEnd, x1 + vx*len1, y1 + vy*len1, x2 - vx*len2, y2 - vy*len2, laserScale, light, useLod);
+        if(useLod && !RenderOptimizer.shouldDrawPowerLaserCaps()){
+            float a = Draw.getColorAlpha();
+            if(a >= 1f / 255f){
+                Lines.stroke(12f * laserScale);
+                Lines.line(laser, sx, sy, ex, ey, false);
+                Lines.stroke(1f);
+                RenderOptimizer.recordSavedDraws(2);
+            }
+            if(light) Drawf.light(sx, sy, ex, ey);
+            return;
+        }
+
+        Drawf.laser(laser, laserEnd, laserEnd, sx, sy, ex, ey, laserScale, light, useLod);
     }
 
     protected boolean overlaps(float srcx, float srcy, Tile other, Block otherBlock, float range){
@@ -494,7 +507,13 @@ public class PowerNode extends PowerBlock{
 
         @Override
         public void draw(){
-            if(Mathf.zero(Renderer.laserOpacity) || isPayload() || team == Team.derelict || !RenderOptimizer.shouldDrawPowerLasers()) return;
+            if(Mathf.zero(Renderer.laserOpacity) || isPayload() || team == Team.derelict) return;
+            if(useLod && !RenderOptimizer.shouldDrawPowerLasers()){
+                if(power.links.size > 0){
+                    RenderOptimizer.recordSavedDraws(power.links.size * 2);
+                }
+                return;
+            }
 
             Draw.z(powerLayer);
             setupColor(power.graph.getSatisfaction());
@@ -505,6 +524,11 @@ public class PowerNode extends PowerBlock{
                 if(!linkValid(this, link)) continue;
 
                 if(link.block instanceof PowerNode && link.id >= id) continue;
+
+                if(!RenderOptimizer.isSegmentInViewport(x, y, link.x, link.y, 12f)){
+                    if(!useLod || Lod.l2) RenderOptimizer.recordSavedDraws(3);
+                    continue;
+                }
 
                 drawLaser(x, y, link.x, link.y, size, link.block.size);
             }

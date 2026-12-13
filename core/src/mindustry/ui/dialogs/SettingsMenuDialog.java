@@ -19,7 +19,6 @@ import mindustry.ai.tactical.*;
 import mindustry.content.*;
 import mindustry.content.TechTree.*;
 import mindustry.core.*;
-import mindustry.core.parallel.*;
 import mindustry.ctype.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
@@ -393,47 +392,6 @@ public class SettingsMenuDialog extends BaseDialog{
         );
         settings.defaults(LogicOptimizer.SETTING_MODE, LogicOptimizationPolicy.MODE_OFF);
         game.pref(logicOptSetting);
-
-        SettingsTable.MultiplayerOptSliderSetting stateOptSetting = new SettingsTable.MultiplayerOptSliderSetting(
-            StateOptimizer.SETTING_MODE,
-            StateOptimizationPolicy.MODE_OFF,
-            StateOptimizationPolicy.MODE_OFF,
-            StateOptimizationPolicy.MODE_AGGRESSIVE,
-            1,
-            mode -> StateOptimizer.modeLabel(mode),
-            mode -> StateOptimizer.setLocalMode(mode),
-            StateOptimizer::getMode
-        );
-        stateOptSetting.title = bundle.get(
-            "setting." + StateOptimizer.SETTING_MODE + ".name",
-            "状态优化模式"
-        );
-        stateOptSetting.description = bundle.get(
-            "setting." + StateOptimizer.SETTING_MODE + ".description",
-            "关闭（原版）：保持原版全局状态与系统更新逻辑（默认）。\n普通（无感）：启用活跃阵营跟踪、敌军单次合并统计、迷雾减锁、零 GC 路径清理、1 秒全球物资同步内部无损加速、宏观 AI 错峰与蓝图缓存，以及建筑粗网格 4 帧分片刷新，保持 1 秒全球同步与宏观 AI 原版频率。\n激进（低端机）：在普通档基础上轻微放宽战争迷雾刷新节奏（约慢 0.12~0.15 秒）、拉长团战流场目标重算防抖（220ms）并加深粗网格 8 帧分片，全球物资 1 秒实时同步与宏观 AI 频率仍保持原版不变。\n联机模式下模拟参数按全端最高档自动同步，迷雾本地视觉减负同时兼顾低端机本地档位。"
-        );
-        settings.defaults(StateOptimizer.SETTING_MODE, StateOptimizationPolicy.MODE_OFF);
-        game.pref(stateOptSetting);
-
-        SettingsTable.SliderSetting parallelOptSetting = new SettingsTable.SliderSetting(
-            ParallelFrameScheduler.SETTING_MODE,
-            ParallelConfigPolicy.MODE_OFF,
-            ParallelConfigPolicy.MODE_OFF,
-            ParallelConfigPolicy.MODE_AGGRESSIVE,
-            1,
-            mode -> ParallelFrameScheduler.modeLabel(mode),
-            mode -> ParallelFrameScheduler.setMode(mode)
-        );
-        parallelOptSetting.title = bundle.get(
-            "setting." + ParallelFrameScheduler.SETTING_MODE + ".name",
-            "多核并行加速"
-        );
-        parallelOptSetting.description = bundle.get(
-            "setting." + ParallelFrameScheduler.SETTING_MODE + ".description",
-            "关闭（原版）：保持原版单核执行，不创建额外帧工作线程（默认）。\n标准（平衡）：启用专用帧工作池（移动端优先压满大中核、避开小核尾延迟），在不改变联机确定性的前提下分担高开销只读与异步任务。\n性能（高核）：在多核设备上提升后台并发度并启用进阶纯计算并行项。\n本开关按本机核心数本地独立生效，单人/联机均可自由开关；若任一子模块后台连续异常 3 次将自动熔断回退单核。"
-        );
-        settings.defaults(ParallelFrameScheduler.SETTING_MODE, ParallelConfigPolicy.MODE_OFF);
-        game.pref(parallelOptSetting);
 
         game.sliderPref("saveinterval", 60, 10, 5 * 120, 10, i -> Core.bundle.format("setting.seconds", i));
 

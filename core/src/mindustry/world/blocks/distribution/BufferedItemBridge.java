@@ -39,11 +39,28 @@ public class BufferedItemBridge extends ItemBridge{
             }
 
             Item item = buffer.poll(speed / timeScale);
-            if(timer(timerAccept, 4 / timeScale) && item != null && other.acceptItem(this, item)){
-                moved = true;
-                other.handleItem(this, item);
-                buffer.remove();
+            if(timer(timerAccept, 4 / timeScale) && item != null){
+                if(other.acceptItem(this, item)){
+                    moved = true;
+                    other.handleItem(this, item);
+                    buffer.remove();
+                }else{
+                    transportBlockedThisTick = true;
+                }
             }
+        }
+
+        @Override
+        protected boolean canEnterBridgeBackoff(int beforeItems, int afterItems, float beforeLiquid, float afterLiquid){
+            if(!isBridgeSteadyForBackoff()) return false;
+            if(!hadValidLink){
+                return buffer.isEmpty() && (afterItems == 0 || afterItems == beforeItems);
+            }
+            if(buffer.isEmpty()){
+                return afterItems == 0;
+            }
+            //Never sleep while an item is still mid-flight inside ItemBuffer or can enter the buffer.
+            return transportBlockedThisTick && (!buffer.accepts() || afterItems == 0);
         }
 
         @Override

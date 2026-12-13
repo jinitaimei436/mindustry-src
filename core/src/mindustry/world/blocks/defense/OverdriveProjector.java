@@ -137,23 +137,35 @@ public class OverdriveProjector extends Block{
         public void draw(){
             super.draw();
 
-            if(!Lod.l2) return;
-
-            float f = 1f - (Time.time / 100f) % 1f;
+            if(!RenderOptimizer.shouldDrawProjectorOverlay()){
+                if(Lod.l2) RenderOptimizer.recordSavedDraws(5);
+                return;
+            }
+            if(RenderOptimizer.isEnabled() && heat <= 0.001f){
+                RenderOptimizer.recordSavedDraws(5);
+                return;
+            }
 
             Draw.color(baseColor, phaseColor, phaseHeat);
             Draw.alpha(heat * Mathf.absin(Time.time, 50f / Mathf.PI2, 1f) * 0.5f * Lod.alpha2);
             Draw.rect(topRegion, x, y);
-            Draw.alpha(Lod.alpha2);
-            Lines.stroke((2f * f + 0.1f) * heat);
 
-            float r = Math.max(0f, Mathf.clamp(2f - f * 2f) * size * tilesize / 2f - f - 0.2f), w = Mathf.clamp(0.5f - f) * size * tilesize;
-            Lines.beginLine();
-            for(int i = 0; i < 4; i++){
-                Lines.linePoint(x + Geometry.d4(i).x * r + Geometry.d4(i).y * w, y + Geometry.d4(i).y * r - Geometry.d4(i).x * w);
-                if(f < 0.5f) Lines.linePoint(x + Geometry.d4(i).x * r - Geometry.d4(i).y * w, y + Geometry.d4(i).y * r + Geometry.d4(i).x * w);
+            if(RenderOptimizer.shouldDrawProjectorLines()){
+                float f = 1f - (Time.time / 100f) % 1f;
+                Draw.alpha(Lod.alpha2);
+                Lines.stroke((2f * f + 0.1f) * heat);
+
+                float r = Math.max(0f, Mathf.clamp(2f - f * 2f) * size * tilesize / 2f - f - 0.2f), w = Mathf.clamp(0.5f - f) * size * tilesize;
+                Lines.beginLine();
+                for(int i = 0; i < 4; i++){
+                    Lines.linePoint(x + Geometry.d4(i).x * r + Geometry.d4(i).y * w, y + Geometry.d4(i).y * r - Geometry.d4(i).x * w);
+                    if(f < 0.5f) Lines.linePoint(x + Geometry.d4(i).x * r - Geometry.d4(i).y * w, y + Geometry.d4(i).y * r + Geometry.d4(i).x * w);
+                }
+                Lines.endLine(true);
+                Lines.stroke(1f);
+            }else{
+                RenderOptimizer.recordSavedDraws(4);
             }
-            Lines.endLine(true);
 
             Draw.reset();
         }

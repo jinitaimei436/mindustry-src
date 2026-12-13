@@ -61,10 +61,7 @@ public class Logic implements ApplicationListener{
     public Logic(){
         FormationManager.get().init();
         ParallelFrameScheduler.init();
-        ParallelWorldSnapshot.init();
-        ParallelTargetSolver.init();
         LogicOptimizer.init();
-        StateOptimizer.init();
 
         Events.on(BlockDestroyEvent.class, event -> {
             //skip if rule is off
@@ -576,7 +573,6 @@ public class Logic implements ApplicationListener{
 
         perfT0 = detailedPerf ? Time.nanos() : 0L;
         ParallelFrameScheduler.awaitOverlapWave();
-        ParallelTargetSolver.commitCompletedTasks();
         if(universe != null){
             universe.strategy.commitCompletedAsyncSteps();
         }
@@ -598,7 +594,7 @@ public class Logic implements ApplicationListener{
         boolean runStateCheck = !net.client() && !world.isInvalidMap() && !state.isEditor() && state.rules.canGameOver;
 
         if(state.isGame()){
-            if(!net.client() && (state.isPaused() || !StateOptimizer.shouldOptimizeTeamStats())){
+            if(!net.client() && state.isPaused()){
                 perfT0 = detailedPerf ? Time.nanos() : 0L;
                 state.enemies = Groups.unit.count(u -> u.team() == state.rules.waveTeam && u.isEnemy());
                 if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.STATE_TEAM_STATS, Time.timeSinceNanos(perfT0));
@@ -702,7 +698,7 @@ public class Logic implements ApplicationListener{
                 //apply weather attributes
                 state.envAttrs.clear();
                 state.envAttrs.add(state.rules.attributes);
-                if(!StateOptimizer.shouldSkipIdleEnvAttrs() || !Groups.weather.isEmpty()){
+                if(!Groups.weather.isEmpty()){
                     Groups.weather.each(w -> state.envAttrs.add(w.weather.attrs, w.opacity));
                 }
 
@@ -738,27 +734,8 @@ public class Logic implements ApplicationListener{
         }
     }
 
-    /** Captures an on-demand SoA world snapshot and dispatches active Render-Overlap background tasks. */
+    /** Dispatches lightweight background overlap tasks for tactical AI and global strategy. */
     private void dispatchRenderOverlapWave(){
-        boolean needUnits = LogicOptimizer.wantsAsyncUnitRebuild();
-        boolean needBuildings = LogicOptimizer.wantsAsyncBuildingRebuild();
-        boolean needTargets = ParallelTargetSolver.wantsSnapshot();
-        if(needUnits || needBuildings || needTargets){
-            ParallelWorldSnapshot snapHolder = ParallelWorldSnapshot.get();
-            ParallelWorldSnapshotData snapshot = snapHolder.capture(
-                needUnits || needTargets,
-                needBuildings || needTargets,
-                needTargets,
-                needTargets
-            );
-            if(needUnits || needBuildings){
-                LogicOptimizer.submitAsyncRebuild(snapshot);
-            }
-            if(needTargets){
-                ParallelTargetSolver.dispatchRenderOverlapTasks(snapHolder);
-            }
-        }
-
         if(!net.client()){
             mindustry.ai.tactical.TacticalAIControllerHub.get().dispatchRenderOverlapTasks();
         }

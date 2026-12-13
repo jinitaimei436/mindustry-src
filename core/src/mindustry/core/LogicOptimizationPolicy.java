@@ -49,6 +49,26 @@ public final class LogicOptimizationPolicy{
     public static final int STANDARD_DUMP_BACKOFF_FRAMES = 4;
     public static final int AGGRESSIVE_DUMP_BACKOFF_FRAMES = 10;
 
+    /** Idle or downstream-blocked unloader backoff frames. */
+    public static final int STANDARD_UNLOADER_BACKOFF_FRAMES = 4;
+    public static final int AGGRESSIVE_UNLOADER_BACKOFF_FRAMES = 10;
+
+    /** Idle or downstream-blocked item/liquid bridge backoff frames. */
+    public static final int STANDARD_BRIDGE_BACKOFF_FRAMES = 5;
+    public static final int AGGRESSIVE_BRIDGE_BACKOFF_FRAMES = 12;
+
+    /** Steady-state idle mend-projector backoff frames while charging below reload. */
+    public static final int STANDARD_MEND_BACKOFF_FRAMES = 6;
+    public static final int AGGRESSIVE_MEND_BACKOFF_FRAMES = 15;
+
+    /**
+     * Idle no-target settled turret backoff frames.
+     * Standard: 4 skipped + 1 active = 5-tick cadence (divides vanilla targetInterval 20 evenly).
+     * Aggressive: 9 skipped + 1 active = 10-tick cadence (divides 2x targetInterval 40 evenly).
+     */
+    public static final int STANDARD_IDLE_TURRET_BACKOFF_FRAMES = 4;
+    public static final int AGGRESSIVE_IDLE_TURRET_BACKOFF_FRAMES = 9;
+
     /** Idle (no-target) turret target search interval multipliers. */
     public static final float STANDARD_IDLE_TURRET_MULTIPLIER = 1f;
     public static final float AGGRESSIVE_IDLE_TURRET_MULTIPLIER = 2f;
@@ -108,6 +128,40 @@ public final class LogicOptimizationPolicy{
         if(m == MODE_STANDARD) return STANDARD_DUMP_BACKOFF_FRAMES;
         if(m == MODE_AGGRESSIVE) return AGGRESSIVE_DUMP_BACKOFF_FRAMES;
         return 0;
+    }
+
+    public static int getIdleUnloaderBackoffFrames(int mode){
+        int m = clampMode(mode);
+        if(m == MODE_STANDARD) return STANDARD_UNLOADER_BACKOFF_FRAMES;
+        if(m == MODE_AGGRESSIVE) return AGGRESSIVE_UNLOADER_BACKOFF_FRAMES;
+        return 0;
+    }
+
+    public static int getIdleBridgeBackoffFrames(int mode){
+        int m = clampMode(mode);
+        if(m == MODE_STANDARD) return STANDARD_BRIDGE_BACKOFF_FRAMES;
+        if(m == MODE_AGGRESSIVE) return AGGRESSIVE_BRIDGE_BACKOFF_FRAMES;
+        return 0;
+    }
+
+    public static int getIdleMendBackoffFrames(int mode){
+        int m = clampMode(mode);
+        if(m == MODE_STANDARD) return STANDARD_MEND_BACKOFF_FRAMES;
+        if(m == MODE_AGGRESSIVE) return AGGRESSIVE_MEND_BACKOFF_FRAMES;
+        return 0;
+    }
+
+    public static int getIdleTurretBackoffFrames(int mode){
+        int m = clampMode(mode);
+        if(m == MODE_STANDARD) return STANDARD_IDLE_TURRET_BACKOFF_FRAMES;
+        if(m == MODE_AGGRESSIVE) return AGGRESSIVE_IDLE_TURRET_BACKOFF_FRAMES;
+        return 0;
+    }
+
+    public static int computeBackoffSkipPercent(int skips, int totalBuildings){
+        if(skips <= 0 || totalBuildings <= 0) return 0;
+        long pct = (skips * 100L) / totalBuildings;
+        return pct >= 100L ? 100 : (int)pct;
     }
 
     public static boolean shouldSkipCooledIdleCrafterWork(int mode){
@@ -287,90 +341,6 @@ public final class LogicOptimizationPolicy{
             stagingUnitActive = false;
         }
 
-        /**
-         * Worker-thread Render-Overlap builder for unit presence staging arrays.
-         * Touches ONLY {@code nextGroundUnitMask}/{@code nextAirUnitMask}/{@code nextGroundHighTeam}/{@code nextAirHighTeam}.
-         * Caller must ensure no resize or synchronous staging runs concurrently and must call
-         * {@link #commitAsyncUnitStaging()} on the main thread strictly after {@code awaitOverlapWave()}.
-         */
-        public boolean buildAsyncUnitStaging(
-            short[] unitTeams,
-            float[] unitX,
-            float[] unitY,
-            byte[] unitFlags,
-            int unitCount,
-            byte groundedFlagBit
-        ){
-            int cells = cellCount;
-            int w = gridW;
-            int h = gridH;
-            if(cells <= 0 || w <= 0 || h <= 0) return false;
-
-            long[] dstGround = nextGroundUnitMask;
-            long[] dstAir = nextAirUnitMask;
-            boolean[] dstGroundHigh = nextGroundHighTeam;
-            boolean[] dstAirHigh = nextAirHighTeam;
-            if(dstGround.length < cells || dstAir.length < cells || dstGroundHigh.length < cells || dstAirHigh.length < cells){
-                return false;
-            }
-
-            for(int i = 0; i < cells; i++){
-                dstGround[i] = 0L;
-                dstAir[i] = 0L;
-                dstGroundHigh[i] = false;
-                dstAirHigh[i] = false;
-            }
-
-            int n = unitCount;
-            if(unitTeams != null && unitX != null && unitY != null && unitFlags != null){
-                if(n > unitTeams.length) n = unitTeams.length;
-                if(n > unitX.length) n = unitX.length;
-                if(n > unitY.length) n = unitY.length;
-                if(n > unitFlags.length) n = unitFlags.length;
-            }else{
-                n = 0;
-            }
-
-            int maxCx = w - 1;
-            int maxCy = h - 1;
-            for(int i = 0; i < n; i++){
-                int cx = fastFloor(unitX[i] / COARSE_CELL_WORLD);
-                if(cx < 0) cx = 0;
-                else if(cx > maxCx) cx = maxCx;
-
-                int cy = fastFloor(unitY[i] / COARSE_CELL_WORLD);
-                if(cy < 0) cy = 0;
-                else if(cy > maxCy) cy = maxCy;
-
-                int idx = cy * w + cx;
-                int teamId = unitTeams[i];
-                boolean grounded = (unitFlags[i] & groundedFlagBit) != 0;
-                if(teamId >= 0 && teamId < 64){
-                    long bit = 1L << teamId;
-                    if(grounded){
-                        dstGround[idx] |= bit;
-                    }else{
-                        dstAir[idx] |= bit;
-                    }
-                }else{
-                    if(grounded){
-                        dstGroundHigh[idx] = true;
-                    }else{
-                        dstAirHigh[idx] = true;
-                    }
-                }
-            }
-            return true;
-        }
-
-        /** Main-thread commit for {@link #buildAsyncUnitStaging} after the Render-Overlap wave completes. */
-        public void commitAsyncUnitStaging(){
-            if(cellCount <= 0) return;
-            swapUnitBuffers();
-            stagingUnitActive = false;
-            unitDataReady = true;
-        }
-
         private void swapUnitBuffers(){
             long[] tmpGround = groundUnitMask;
             groundUnitMask = nextGroundUnitMask;
@@ -420,88 +390,6 @@ public final class LogicOptimizationPolicy{
         /** Atomically swaps the completed staging buffer into the active building presence buffer. */
         public void commitBuildingRebuild(){
             if(!stagingBuildingActive) return;
-            swapBuildingBuffers();
-            stagingBuildingActive = false;
-            buildingDataReady = true;
-        }
-
-        /**
-         * Worker-thread Render-Overlap builder for building presence staging arrays.
-         * Touches ONLY {@code nextBuildingMask}/{@code nextDamagedBuildingMask}/{@code nextBuildingHighTeam}/{@code nextDamagedHighTeam}.
-         * Caller must ensure {@code stagingBuildingActive == false} and no resize runs concurrently, and must call
-         * {@link #commitAsyncBuildingStaging()} on the main thread strictly after {@code awaitOverlapWave()}.
-         */
-        public boolean buildAsyncBuildingStaging(
-            short[] buildingTeams,
-            short[] buildingTileX,
-            short[] buildingTileY,
-            byte[] buildingFlags,
-            int buildingCount,
-            byte damagedFlagBit
-        ){
-            int cells = cellCount;
-            int w = gridW;
-            int h = gridH;
-            if(cells <= 0 || w <= 0 || h <= 0) return false;
-
-            long[] dstBuild = nextBuildingMask;
-            long[] dstDamaged = nextDamagedBuildingMask;
-            boolean[] dstBuildHigh = nextBuildingHighTeam;
-            boolean[] dstDamagedHigh = nextDamagedHighTeam;
-            if(dstBuild.length < cells || dstDamaged.length < cells || dstBuildHigh.length < cells || dstDamagedHigh.length < cells){
-                return false;
-            }
-
-            for(int i = 0; i < cells; i++){
-                dstBuild[i] = 0L;
-                dstDamaged[i] = 0L;
-                dstBuildHigh[i] = false;
-                dstDamagedHigh[i] = false;
-            }
-
-            int n = buildingCount;
-            if(buildingTeams != null && buildingTileX != null && buildingTileY != null && buildingFlags != null){
-                if(n > buildingTeams.length) n = buildingTeams.length;
-                if(n > buildingTileX.length) n = buildingTileX.length;
-                if(n > buildingTileY.length) n = buildingTileY.length;
-                if(n > buildingFlags.length) n = buildingFlags.length;
-            }else{
-                n = 0;
-            }
-
-            int maxCx = w - 1;
-            int maxCy = h - 1;
-            for(int i = 0; i < n; i++){
-                int cx = buildingTileX[i] >> COARSE_CELL_SHIFT;
-                if(cx < 0) cx = 0;
-                else if(cx > maxCx) cx = maxCx;
-
-                int cy = buildingTileY[i] >> COARSE_CELL_SHIFT;
-                if(cy < 0) cy = 0;
-                else if(cy > maxCy) cy = maxCy;
-
-                int idx = cy * w + cx;
-                int teamId = buildingTeams[i];
-                boolean damaged = (buildingFlags[i] & damagedFlagBit) != 0;
-                if(teamId >= 0 && teamId < 64){
-                    long bit = 1L << teamId;
-                    dstBuild[idx] |= bit;
-                    if(damaged){
-                        dstDamaged[idx] |= bit;
-                    }
-                }else{
-                    dstBuildHigh[idx] = true;
-                    if(damaged){
-                        dstDamagedHigh[idx] = true;
-                    }
-                }
-            }
-            return true;
-        }
-
-        /** Main-thread commit for {@link #buildAsyncBuildingStaging} after the Render-Overlap wave completes. */
-        public void commitAsyncBuildingStaging(){
-            if(cellCount <= 0) return;
             swapBuildingBuffers();
             stagingBuildingActive = false;
             buildingDataReady = true;
@@ -742,130 +630,6 @@ public final class LogicOptimizationPolicy{
         private static int fastFloor(float v){
             int i = (int)v;
             return v < i ? i - 1 : i;
-        }
-    }
-
-    /**
-     * Zero-GC main-thread write-through delta log used while a Render-Overlap background
-     * worker exclusively writes {@link CoarsePresenceGrid}'s staging arrays.
-     *
-     * <p>Any main-thread mutation arriving between {@code Logic.update()} end and next frame's
-     * {@code awaitOverlapWave()} (e.g. multiplayer {@code NetClient.update()} block/unit packets)
-     * is recorded here without touching the worker's {@code next*} buffers, then replayed onto the
-     * newly swapped active buffers on commit.
-     */
-    public static final class AsyncWriteThroughBuffer{
-        public static final int UNIT_CAPACITY = 128;
-        public static final int BUILDING_CAPACITY = 128;
-
-        private final int[] unitTeamIds = new int[UNIT_CAPACITY];
-        private final float[] unitX = new float[UNIT_CAPACITY];
-        private final float[] unitY = new float[UNIT_CAPACITY];
-        private final boolean[] unitGrounded = new boolean[UNIT_CAPACITY];
-        private int unitCount = 0;
-        private boolean unitOverflow = false;
-
-        private final int[] buildTeamIds = new int[BUILDING_CAPACITY];
-        private final int[] buildTileX = new int[BUILDING_CAPACITY];
-        private final int[] buildTileY = new int[BUILDING_CAPACITY];
-        private final boolean[] buildDamaged = new boolean[BUILDING_CAPACITY];
-        private int buildCount = 0;
-        private boolean buildOverflow = false;
-        private boolean buildDirtyDuringAsync = false;
-
-        public void recordUnit(int teamId, float x, float y, boolean grounded){
-            if(unitCount < UNIT_CAPACITY){
-                int idx = unitCount++;
-                unitTeamIds[idx] = teamId;
-                unitX[idx] = x;
-                unitY[idx] = y;
-                unitGrounded[idx] = grounded;
-            }else{
-                unitOverflow = true;
-            }
-        }
-
-        public void recordBuilding(int teamId, int tileX, int tileY, boolean damaged){
-            if(buildCount < BUILDING_CAPACITY){
-                int idx = buildCount++;
-                buildTeamIds[idx] = teamId;
-                buildTileX[idx] = tileX;
-                buildTileY[idx] = tileY;
-                buildDamaged[idx] = damaged;
-            }else{
-                buildOverflow = true;
-            }
-        }
-
-        public void markBuildingDirtyDuringAsync(){
-            buildDirtyDuringAsync = true;
-        }
-
-        /**
-         * Replays buffered unit mutations onto {@code grid} and clears the unit log.
-         * @return {@code true} if the log overflowed and the caller should schedule a follow-up refresh.
-         */
-        public boolean replayUnits(CoarsePresenceGrid grid){
-            boolean overflow = unitOverflow;
-            if(grid != null){
-                for(int i = 0; i < unitCount; i++){
-                    grid.markUnit(unitTeamIds[i], unitX[i], unitY[i], unitGrounded[i]);
-                }
-            }
-            clearUnits();
-            return overflow;
-        }
-
-        /**
-         * Replays buffered building mutations onto {@code grid} and clears the building log.
-         * @return {@code true} if the log overflowed or a block destruction/team change occurred
-         *         during the async window, indicating building presence remains dirty.
-         */
-        public boolean replayBuildings(CoarsePresenceGrid grid){
-            boolean needsFollowUp = buildOverflow || buildDirtyDuringAsync;
-            if(grid != null){
-                for(int i = 0; i < buildCount; i++){
-                    grid.markBuilding(buildTeamIds[i], buildTileX[i], buildTileY[i], buildDamaged[i]);
-                }
-            }
-            clearBuildings();
-            return needsFollowUp;
-        }
-
-        public void clearUnits(){
-            unitCount = 0;
-            unitOverflow = false;
-        }
-
-        public void clearBuildings(){
-            buildCount = 0;
-            buildOverflow = false;
-            buildDirtyDuringAsync = false;
-        }
-
-        public void clearAll(){
-            clearUnits();
-            clearBuildings();
-        }
-
-        public int getUnitCount(){
-            return unitCount;
-        }
-
-        public int getBuildingCount(){
-            return buildCount;
-        }
-
-        public boolean isUnitOverflow(){
-            return unitOverflow;
-        }
-
-        public boolean isBuildingOverflow(){
-            return buildOverflow;
-        }
-
-        public boolean isBuildingDirtyDuringAsync(){
-            return buildDirtyDuringAsync;
         }
     }
 

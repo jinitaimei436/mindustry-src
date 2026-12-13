@@ -15,6 +15,10 @@ public class LogicOptimizationPolicyTests{
         assertEquals(0, LogicOptimizationPolicy.getJammedConveyorBackoffFrames(off));
         assertEquals(0, LogicOptimizationPolicy.getStagnantConduitBackoffFrames(off));
         assertEquals(0, LogicOptimizationPolicy.getBlockedDumpBackoffFrames(off));
+        assertEquals(0, LogicOptimizationPolicy.getIdleUnloaderBackoffFrames(off));
+        assertEquals(0, LogicOptimizationPolicy.getIdleBridgeBackoffFrames(off));
+        assertEquals(0, LogicOptimizationPolicy.getIdleMendBackoffFrames(off));
+        assertEquals(0, LogicOptimizationPolicy.getIdleTurretBackoffFrames(off));
         assertFalse(LogicOptimizationPolicy.shouldSkipCooledIdleCrafterWork(off));
         assertFalse(LogicOptimizationPolicy.shouldUseCoarsePresenceShortCircuit(off));
         assertEquals(1f, LogicOptimizationPolicy.getIdleTurretTargetIntervalMultiplier(off), 0.0001f);
@@ -36,6 +40,12 @@ public class LogicOptimizationPolicyTests{
         assertTrue(LogicOptimizationPolicy.getJammedConveyorBackoffFrames(std) > 0);
         assertTrue(LogicOptimizationPolicy.getStagnantConduitBackoffFrames(std) > 0);
         assertTrue(LogicOptimizationPolicy.getBlockedDumpBackoffFrames(std) > 0);
+        assertTrue(LogicOptimizationPolicy.getIdleUnloaderBackoffFrames(std) > 0);
+        assertTrue(LogicOptimizationPolicy.getIdleBridgeBackoffFrames(std) > 0);
+        assertTrue(LogicOptimizationPolicy.getIdleMendBackoffFrames(std) > 0);
+        assertTrue(LogicOptimizationPolicy.getIdleTurretBackoffFrames(std) > 0);
+        // Standard idle turret wake cycle evenly divides vanilla 20-tick targetInterval.
+        assertEquals(0, 20 % (LogicOptimizationPolicy.getIdleTurretBackoffFrames(std) + 1));
         assertFalse(LogicOptimizationPolicy.shouldSkipCooledIdleCrafterWork(std));
         assertTrue(LogicOptimizationPolicy.shouldUseCoarsePresenceShortCircuit(std));
         assertEquals(1f, LogicOptimizationPolicy.getIdleTurretTargetIntervalMultiplier(std), 0.0001f);
@@ -47,6 +57,12 @@ public class LogicOptimizationPolicyTests{
         assertTrue(LogicOptimizationPolicy.getJammedConveyorBackoffFrames(agg) > LogicOptimizationPolicy.getJammedConveyorBackoffFrames(std));
         assertTrue(LogicOptimizationPolicy.getStagnantConduitBackoffFrames(agg) > LogicOptimizationPolicy.getStagnantConduitBackoffFrames(std));
         assertTrue(LogicOptimizationPolicy.getBlockedDumpBackoffFrames(agg) > LogicOptimizationPolicy.getBlockedDumpBackoffFrames(std));
+        assertTrue(LogicOptimizationPolicy.getIdleUnloaderBackoffFrames(agg) > LogicOptimizationPolicy.getIdleUnloaderBackoffFrames(std));
+        assertTrue(LogicOptimizationPolicy.getIdleBridgeBackoffFrames(agg) > LogicOptimizationPolicy.getIdleBridgeBackoffFrames(std));
+        assertTrue(LogicOptimizationPolicy.getIdleMendBackoffFrames(agg) > LogicOptimizationPolicy.getIdleMendBackoffFrames(std));
+        assertTrue(LogicOptimizationPolicy.getIdleTurretBackoffFrames(agg) > LogicOptimizationPolicy.getIdleTurretBackoffFrames(std));
+        // Aggressive idle turret wake cycle evenly divides 40-tick (2x) targetInterval.
+        assertEquals(0, 40 % (LogicOptimizationPolicy.getIdleTurretBackoffFrames(agg) + 1));
         assertTrue(LogicOptimizationPolicy.shouldSkipCooledIdleCrafterWork(agg));
         assertTrue(LogicOptimizationPolicy.shouldUseCoarsePresenceShortCircuit(agg));
         assertTrue(LogicOptimizationPolicy.getIdleTurretTargetIntervalMultiplier(agg) > 1f);
@@ -54,6 +70,18 @@ public class LogicOptimizationPolicyTests{
         assertTrue(LogicOptimizationPolicy.getUnitGridRefreshIntervalTicks(agg) >= LogicOptimizationPolicy.getUnitGridRefreshIntervalTicks(std));
         assertTrue(LogicOptimizationPolicy.getBuildingGridRefreshIntervalTicks(agg) >= LogicOptimizationPolicy.getBuildingGridRefreshIntervalTicks(std));
         assertTrue(LogicOptimizationPolicy.getMinDirtyBuildingRefreshTicks(agg) > 0);
+    }
+
+    @Test
+    public void backoffSkipPercentHandlesEdgesAndClamping(){
+        assertEquals(0, LogicOptimizationPolicy.computeBackoffSkipPercent(0, 100));
+        assertEquals(0, LogicOptimizationPolicy.computeBackoffSkipPercent(-5, 100));
+        assertEquals(0, LogicOptimizationPolicy.computeBackoffSkipPercent(50, 0));
+        assertEquals(0, LogicOptimizationPolicy.computeBackoffSkipPercent(50, -10));
+        assertEquals(50, LogicOptimizationPolicy.computeBackoffSkipPercent(7413, 14826));
+        assertEquals(100, LogicOptimizationPolicy.computeBackoffSkipPercent(20000, 14827));
+        // Large counts must not overflow 32-bit int arithmetic.
+        assertEquals(50, LogicOptimizationPolicy.computeBackoffSkipPercent(50_000_000, 100_000_000));
     }
 
     @Test

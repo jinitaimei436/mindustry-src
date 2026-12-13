@@ -10,6 +10,7 @@ import mindustry.gen.*;
 import mindustry.logic.*;
 import mindustry.type.*;
 import mindustry.world.*;
+import mindustry.world.blocks.*;
 import mindustry.world.consumers.*;
 import mindustry.world.meta.*;
 
@@ -88,8 +89,13 @@ public class LiquidTurret extends Turret{
         }
 
         @Override
+        protected boolean canContinueIdleBackoff(){
+            return !(extinguish && liquids != null && liquids.current().canExtinguish() && Fires.any());
+        }
+
+        @Override
         protected float targetSearchInterval(){
-            if(extinguish && liquids.current().canExtinguish()){
+            if(extinguish && liquids.current().canExtinguish() && Fires.any()){
                 return target != null ? newTargetInterval : targetInterval;
             }
             return super.targetSearchInterval();
@@ -98,27 +104,65 @@ public class LiquidTurret extends Turret{
         @Override
         protected void findTarget(){
             if(extinguish && liquids.current().canExtinguish()){
-                int tx = World.toTile(x), ty = World.toTile(y);
-                Fire result = null;
-                float mindst = 0f;
-                int tr = (int)(range / tilesize);
-                for(int x = -tr; x <= tr; x++){
-                    for(int y = -tr; y <= tr; y++){
-                        Tile other = world.tile(x + tx, y + ty);
-                        var fire = Fires.get(x + tx, y + ty);
-                        float dst = fire == null ? 0 : dst2(fire);
-                        //do not extinguish fires on other team blocks
-                        if(other != null && fire != null && other.build != this && Fires.has(other.x, other.y) && dst <= range * range && (result == null || dst < mindst) && (other.build == null || other.team() == team)){
-                            result = fire;
-                            mindst = dst;
+                int activeFires = Fires.activeCount();
+                if(activeFires > 0){
+                    int tx = World.toTile(x), ty = World.toTile(y);
+                    int tr = (int)(range / tilesize);
+                    float range2 = range * range;
+                    Fire result = null;
+                    float mindst = 0f;
+                    int resultX = 0, resultY = 0;
+                    Tiles tiles = world.tiles;
+
+                    if(BuildingHotspotHelper.shouldUseSparseFireScan(activeFires, tr)){
+                        IntSeq activeIndices = tiles.activeFireIndices();
+                        int[] rawIndices = activeIndices.items;
+                        for(int i = 0, n = activeIndices.size; i < n; i++){
+                            int arrayPos = rawIndices[i];
+                            Fire fire = tiles.getFire(arrayPos);
+                            if(fire == null || !fire.isAdded() || fire.fin() >= 1f) continue;
+                            Tile other = fire.tile;
+                            if(other == null || other.build == this) continue;
+                            int fx = other.x, fy = other.y;
+                            if(Math.abs(fx - tx) > tr || Math.abs(fy - ty) > tr) continue;
+                            if(other.array() != arrayPos) continue;
+                            if(other.build != null && other.team() != team) continue;
+
+                            float dst = dst2(fire);
+                            if(dst <= range2 && BuildingHotspotHelper.isBetterFireCandidate(dst, fx, fy, result != null, mindst, resultX, resultY)){
+                                result = fire;
+                                mindst = dst;
+                                resultX = fx;
+                                resultY = fy;
+                            }
+                        }
+                    }else{
+                        int width = tiles.width, height = tiles.height;
+                        int minX = Math.max(0, tx - tr), maxX = Math.min(width - 1, tx + tr);
+                        int minY = Math.max(0, ty - tr), maxY = Math.min(height - 1, ty + tr);
+                        for(int gx = minX; gx <= maxX; gx++){
+                            for(int gy = minY; gy <= maxY; gy++){
+                                int arrayPos = gy * width + gx;
+                                Fire fire = tiles.getFire(arrayPos);
+                                if(fire == null || !fire.isAdded() || fire.fin() >= 1f) continue;
+                                Tile other = fire.tile;
+                                if(other == null || other.x != gx || other.y != gy || other.build == this) continue;
+                                if(other.build != null && other.team() != team) continue;
+
+                                float dst = dst2(fire);
+                                if(dst <= range2 && (result == null || dst < mindst)){
+                                    result = fire;
+                                    mindst = dst;
+                                }
+                            }
                         }
                     }
-                }
 
-                if(result != null){
-                    target = result;
-                    //don't run standard targeting
-                    return;
+                    if(result != null){
+                        target = result;
+                        //don't run standard targeting
+                        return;
+                    }
                 }
             }
 

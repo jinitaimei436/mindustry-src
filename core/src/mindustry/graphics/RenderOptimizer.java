@@ -38,6 +38,10 @@ public final class RenderOptimizer{
     private static int renderedEffectsThisFrame = 0;
     private static int spawnedEffectsThisFrame = 0;
 
+    // Per-frame saved draw primitive telemetry (read by PerformanceFragment).
+    private static int savedDrawsThisFrame = 0;
+    private static int savedDrawsLastFrame = 0;
+
     private RenderOptimizer(){
     }
 
@@ -47,6 +51,10 @@ public final class RenderOptimizer{
             reloadModeFromSettings();
         }
         return cachedMode;
+    }
+
+    public static boolean isEnabled(){
+        return RenderOptimizationPolicy.isEnabled(getMode());
     }
 
     public static void reloadModeFromSettings(){
@@ -92,6 +100,8 @@ public final class RenderOptimizer{
         buildBeamDrawnThisFrame = false;
         shieldFboActive = false;
         buildBeamFboActive = false;
+        savedDrawsThisFrame = 0;
+        savedDrawsLastFrame = 0;
     }
 
     /** Called once per rendered frame right after camera.update(). */
@@ -111,6 +121,14 @@ public final class RenderOptimizer{
         renderedEffectsLastFrame = renderedEffectsThisFrame;
         renderedEffectsThisFrame = 0;
         spawnedEffectsThisFrame = 0;
+
+        if(getMode() == RenderOptimizationPolicy.MODE_OFF){
+            savedDrawsLastFrame = 0;
+            savedDrawsThisFrame = 0;
+        }else{
+            savedDrawsLastFrame = savedDrawsThisFrame;
+            savedDrawsThisFrame = 0;
+        }
 
         if(Core.camera != null){
             float halfW = Core.camera.width * 0.5f;
@@ -245,6 +263,17 @@ public final class RenderOptimizer{
         return RenderOptimizationPolicy.shouldDrawBlockCracks(getMode(), Lod.l2, isHighDensity());
     }
 
+    public static boolean shouldDrawBlockStatus(){
+        return RenderOptimizationPolicy.shouldDrawBlockStatus(getMode(), Lod.l2, isHighDensity());
+    }
+
+    public static boolean isSegmentInViewport(float x1, float y1, float x2, float y2, float pad){
+        if(!viewportValid || !isEnabled()){
+            return true;
+        }
+        return RenderOptimizationPolicy.isSegmentInViewport(x1, y1, x2, y2, pad, viewMinX, viewMinY, viewMaxX, viewMaxY);
+    }
+
     // ---- Tiered LOD helpers ----
 
     public static boolean shouldDrawConveyorItems(){
@@ -259,8 +288,42 @@ public final class RenderOptimizer{
         return RenderOptimizationPolicy.shouldDrawPowerLasers(getMode(), Lod.l2, isHighDensity());
     }
 
+    public static boolean shouldDrawPowerLaserCaps(){
+        return RenderOptimizationPolicy.shouldDrawPowerLaserCaps(getMode(), currentZoomScale, isHighDensity());
+    }
+
+    public static boolean shouldDrawBridgeSpan(){
+        return RenderOptimizationPolicy.shouldDrawBridgeSpan(getMode(), Lod.l2, isHighDensity());
+    }
+
+    public static boolean shouldDrawBridgeEndCaps(){
+        return RenderOptimizationPolicy.shouldDrawBridgeEndCaps(getMode(), currentZoomScale, isHighDensity());
+    }
+
+    public static boolean shouldDrawBridgeArrows(){
+        return RenderOptimizationPolicy.shouldDrawBridgeArrows(getMode(), currentZoomScale, Lod.l1, isHighDensity());
+    }
+
+    public static boolean shouldDrawProjectorOverlay(){
+        return RenderOptimizationPolicy.shouldDrawProjectorOverlay(getMode(), Lod.l2, isHighDensity());
+    }
+
+    public static boolean shouldDrawProjectorLines(){
+        return RenderOptimizationPolicy.shouldDrawProjectorLines(getMode(), currentZoomScale, Lod.l2, isHighDensity());
+    }
+
     public static boolean shouldSimplifyMultiDraw(){
         return RenderOptimizationPolicy.shouldSimplifyMultiDraw(getMode(), Lod.l2, isHighDensity());
+    }
+
+    public static void recordSavedDraws(int count){
+        if(count > 0){
+            savedDrawsThisFrame += count;
+        }
+    }
+
+    public static int getLastFrameSavedDraws(){
+        return savedDrawsLastFrame;
     }
 
     // ---- Effect deduplication & layer tracking ----
