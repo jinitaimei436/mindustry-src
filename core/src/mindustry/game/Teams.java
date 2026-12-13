@@ -9,6 +9,7 @@ import arc.util.*;
 import mindustry.*;
 import mindustry.ai.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.core.World;
 import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.world.*;

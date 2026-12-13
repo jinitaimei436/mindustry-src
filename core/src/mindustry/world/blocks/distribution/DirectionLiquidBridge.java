@@ -9,6 +9,8 @@ import mindustry.type.*;
 import mindustry.world.blocks.liquid.*;
 import mindustry.world.meta.*;
 
+import static mindustry.Vars.*;
+
 public class DirectionLiquidBridge extends DirectionBridge{
     public final int timerFlow = timers++;
 
