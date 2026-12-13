@@ -6,7 +6,7 @@
 
 Mindustry（Java）fork 的**纯代码镜像**：只有 `core/src` 和 `tests/src`，**无美术资源、无构建配置**
 （美术、AGP/Gradle、版本号由"装包侧"负责，不在本仓库；也**没有 VERSION 文件，不要创建**）。
-877 个 `.java`，约 7.0 MB。默认分支 `main`，上游直接推送，不走 PR。
+907 个 `.java`，约 7.2 MB。默认分支 `main`，上游直接推送，不走 PR。
 
 ## 2. 包结构（文件数）
 
@@ -20,19 +20,19 @@ Mindustry（Java）fork 的**纯代码镜像**：只有 `core/src` 和 `tests/sr
 
 | 功能 | 文件 | 说明 |
 |---|---|---|
-| 紫/绿/青三档性能优化（v5.0） | `graphics/RenderOptimizationPolicy`+`RenderOptimizer`、`core/LogicOptimizationPolicy`+`LogicOptimizer`、`core/StateOptimizationPolicy`+`StateOptimizer` | 图形设渲染优化（默认普通），游戏设逻辑/状态优化（默认关闭，联机最高档仲裁并显示当前房间全局档位），保留 1 秒全球同步与宏观 AI 原版频率；已修复 11 处无类型 `Seq.items[i]` 进图闪退与联机包注册时序 |
-| 多核并行架构规划（待实施大任务） | `core/src/multicore_plan/`（`README.md` + `01~05` 详设文档） | 经源码级审计的 4~5 核异构流水线分阶段施工计划（底座 → 阶段一青全异步+绿并发索敌 → 阶段二紫多核裁剪+Render-Overlap → 阶段三绿进阶并行），由下一任 AI 按阶段执行 |
+| 渲染/逻辑双轨性能优化与热路径重构（v5.1） | `graphics/RenderOptimizationPolicy`+`RenderOptimizer`、`core/LogicOptimizationPolicy`+`LogicOptimizer`、`world/blocks/BuildingHotspotHelper`、`core/PerfDetailProfiler`+`ui/fragments/PerformanceFragment` | 图形设渲染优化（默认普通：拉远隐藏桥箭头/简化桥线电线，激进进一步减批），游戏设逻辑优化（默认关闭：确定性退避休眠、联机最高档仲裁）；海啸零火短路/桥校验缓存/卸载器免排序默认生效；已移除负收益多核快照与独立 `StateOptimizer` |
+| 轻量后台异步池（v5.1） | `core/parallel/`（`ParallelConfigPolicy`、`ParallelExecutorEngine`、`ParallelFrameScheduler`） | 0~2 线程无快照后台异步池（带自动熔断），仅透明服务于 1 秒全球战略求解与实验性战术 AI；原 `core/src/multicore_plan/` 为历史规划，切勿重引入每帧快照多核 |
 | 战术 AI（v4.6，M1~M4 + 性能优化 + Dev 可视化） | `ai/tactical/` 下 14 个类：`TacticalAIControllerHub`、`TacticalFieldGrid`+`TacticalWorldScanner`、`TacticalPathSolver`、`EnemyTheaterCommander`+`EnemySquad`+`TacticalStrategyPolicy`、`TacticalUnitAI`+`TacticalUnitProfile`+`TacticalMicroPolicy`+`TacticalFocusFireSelector`+`TacticalDomain`、`TacticalDoctrinePolicy`、`TacticalAIDebugRenderer`（配套 `ui/fragments/TacticalAIDebugFragment`） | 规则开关 `Rules.experimentalTacticalAi` 默认关闭；星球难度界面含条件展开的“敌方变换战术提示”；设置→Dev 含“可视化敌方实验性ai逻辑” |
 | 区块传送带 | `game/logistics/SectorConveyorManager`、`SectorConveyorMath`、`world/blocks/distribution/SectorConveyorPort`、`game/strategy/CrossSectorConveyorExtension` | 跨区块物流 |
 | 全局战略 | `game/strategy/GlobalStrategyManager` | 远程档案、跨行星 |
 | 电力枢纽 | `world/blocks/power/SurgeSectorPowerHub` | 注意在 `world/blocks/power/`，不是 `power/` |
 | 兵员发射台 | `world/blocks/campaign/TroopLaunchPad` | 空投/增援 |
-| 对应测试 | `tests/src/test/java/mindustry/core/{Logic,State}OptimizationPolicyTests`、`graphics/RenderOptimizationPolicyTests`、`game/logistics/SectorConveyorTests`、`ai/tactical/TacticalAIM1~M4Tests` 等共 15 个单测 | 改动后优先跑 |
+| 对应测试 | `tests/src/test/java/mindustry/core/LogicOptimizationPolicyTests`、`graphics/RenderOptimizationPolicyTests`、`world/blocks/BuildingHotspotHelperTests`、`core/parallel/ParallelConfigPolicyTests`、`ai/tactical/TacticalAIM1~M4Tests` 等共 20 个单测 | 改动后优先跑 |
 
 ## 4. 进行中的工作与状态说明（不是 bug，别顺手"修好"）
 
-- **多核并行架构大任务（已定稿规划，待分阶段施工）**：完整审计版施工蓝图存放在 `core/src/multicore_plan/`（从 `README.md` 读起），请严格按“底座(01) + 阶段一(02) → 真机验收 → 阶段二(03) → 阶段三(04)”推进，切勿跨阶段一次性铺开。
-- **战术 AI（v4.6，M1~M4 + 性能/可视化完善）**：全部 4 层（感知、寻路、战区司令部、单兵微操与反可预见性学说）均已完成并默认由 `Rules.experimentalTacticalAi` 开关控制，纯 Java 核心单测（M2/M3/M4 共 18 项）已实测通过，但**完整工程尚未在 Gradle/客户端编译和实机验证**。改它之前先确认自己在哪一层，不要跨层重写。
+- **v5.1 性能优化（四阶段全部完工，待真机测速验收）**：负收益多核与独立状态优化已移除；建筑默认零副作用修复、逻辑确定性退避、渲染 `Draw.flush()` 分级减批均已完工并通过纯 Java 单测与下游编译修复，当前待真机（禁用 DEV 模组）验收。
+- **战术 AI（v4.6，M1~M4 + 性能/可视化完善）**：全部 4 层（感知、寻路、战区司令部、单兵微操与反可预见性学说）均已完成并默认由 `Rules.experimentalTacticalAi` 开关控制，纯 Java 核心单测（M2/M3/M4 共 18 项）已实测通过。改它之前先确认自己在哪一层，不要跨层重写。
 - **开发工具**：`mod/DevToolsModBundler.java` 把调试模组以 Base64 内嵌，首启释放到 mods 目录，
   `Mods.load()` 里有一处 `[DEV_ONLY]` 调用。该文件头列了发布前删除清单（连根目录
   `_DEV_ONLY_DELETE_BEFORE_RELEASE/`）。**开发期不要动，发布前才删**。
@@ -67,8 +67,8 @@ BuildingComp.java 75K · ControlPathfinder.java 68K
 
 | 文档 | 状态 |
 |---|---|
-| `docs/AI交接文档_v5.0_多核任务交接版.md` | **当前权威**（对应 `v5.0` 完整现状 + 多核任务交接，接手必读） |
-| `core/src/multicore_plan/README.md` | **多核大任务施工总纲**（分阶段详设入口，01~05 全套计划） |
+| `docs/AI交接文档_v5.1.md` | **当前权威**（对应 `v5.1` 完整现状、四阶段优化与交接事项，接手必读） |
+| `core/src/multicore_plan/README.md` | **历史规划**（v5.1 已实测验证并下线负收益多核模块，仅留档参考） |
 | `docs/archive/v3.2版本速率一览图表.md` | 已过时，仅数值参考 |
 | `docs/archive/INDEX.md` | 归档说明 |
 
