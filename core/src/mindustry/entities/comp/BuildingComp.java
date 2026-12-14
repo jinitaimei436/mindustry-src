@@ -1059,8 +1059,14 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
         boolean res = false;
         dumpAccum += delta();
         while(dumpAccum >= 1f){
-            res |= dump(item);
-            dumpAccum -=1f;
+            if(dump(item)){
+                res = true;
+                dumpAccum -= 1f;
+            }else{
+                float frac = dumpAccum % 1f;
+                dumpAccum = (frac >= 0f && frac < 1f) ? frac : 0f;
+                break;
+            }
         }
         return res;
     }

@@ -226,4 +226,33 @@ public class RenderOptimizationPolicyTests{
         assertFalse(RenderOptimizationPolicy.shouldDrawProjectorLines(agg, 2.5f, true, true));
         assertFalse(RenderOptimizationPolicy.shouldDrawBlockStatus(agg, true, true));
     }
+
+    @Test
+    void normalizeZoomScaleHandlesHighDpiAndEdgeCases(){
+        // 1x desktop screen preserves raw zoom scale unchanged.
+        assertEquals(0.8f, RenderOptimizationPolicy.normalizeZoomScale(0.8f, 1.0f), 1e-5f);
+        assertEquals(4.0f, RenderOptimizationPolicy.normalizeZoomScale(4.0f, 1.0f), 1e-5f);
+
+        // Sub-1x desktop UI scale never inflates logical scale past raw physical pixel scale.
+        assertEquals(0.5f, RenderOptimizationPolicy.normalizeZoomScale(0.5f, 0.5f), 1e-5f);
+
+        // High-DPI mobile screen (e.g. Scl.scl(1f) = 2.5~3.0): zoomed-out whole-base view
+        // (~1.05 raw px/world) normalizes below vanilla Lod.threshold2 (0.8) and conveyor cutoff (0.42).
+        float mobileFar = RenderOptimizationPolicy.normalizeZoomScale(1.05f, 3.0f);
+        assertEquals(0.35f, mobileFar, 1e-5f);
+        assertTrue(mobileFar < RenderOptimizationPolicy.VANILLA_LOD_THRESHOLD_2);
+        assertFalse(RenderOptimizationPolicy.shouldDrawConveyorItems(RenderOptimizationPolicy.MODE_STANDARD, mobileFar, false));
+
+        // High-DPI mobile zoomed-in gameplay (targetscale = Scl.scl(4) -> 12.0 raw) stays at 4.0 logical.
+        float mobileNear = RenderOptimizationPolicy.normalizeZoomScale(12.0f, 3.0f);
+        assertEquals(4.0f, mobileNear, 1e-5f);
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeArrows(RenderOptimizationPolicy.MODE_STANDARD, mobileNear, true, false));
+
+        // Guard invalid inputs cleanly without API 24+ Float.isFinite.
+        assertEquals(0f, RenderOptimizationPolicy.normalizeZoomScale(0f, 2f), 1e-5f);
+        assertEquals(0f, RenderOptimizationPolicy.normalizeZoomScale(-1f, 2f), 1e-5f);
+        assertEquals(0f, RenderOptimizationPolicy.normalizeZoomScale(Float.NaN, 2f), 1e-5f);
+        assertEquals(0f, RenderOptimizationPolicy.normalizeZoomScale(Float.POSITIVE_INFINITY, 2f), 1e-5f);
+        assertEquals(2.0f, RenderOptimizationPolicy.normalizeZoomScale(2.0f, Float.NaN), 1e-5f);
+    }
 }

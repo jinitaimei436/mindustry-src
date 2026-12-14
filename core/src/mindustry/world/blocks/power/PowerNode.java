@@ -508,6 +508,9 @@ public class PowerNode extends PowerBlock{
         @Override
         public void draw(){
             if(Mathf.zero(Renderer.laserOpacity) || isPayload() || team == Team.derelict) return;
+            if(useLod && !Lod.l2 && (renderer == null || !renderer.lights.enabled() || RenderOptimizer.isEnabled())){
+                return;
+            }
             if(useLod && !RenderOptimizer.shouldDrawPowerLasers()){
                 if(power.links.size > 0){
                     RenderOptimizer.recordSavedDraws(power.links.size * 2);

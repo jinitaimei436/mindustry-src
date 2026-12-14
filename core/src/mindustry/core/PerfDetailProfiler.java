@@ -21,6 +21,8 @@ public final class PerfDetailProfiler{
     public static final int BUILDING_SAMPLE_STRIDE = 8;
     public static final int BUILDING_SAMPLE_MASK = BUILDING_SAMPLE_STRIDE - 1;
     public static final int TOP_BLOCK_SLOTS = 6;
+    public static final int DRAW_CALL_SAMPLE_INTERVAL = 30;
+    public static final int TOP_DRAW_BLOCK_SLOTS = 5;
     private static final float BLOCK_EMA_ALPHA = 0.08f;
     private static final float NANOS_PER_MS = 1_000_000f;
 
@@ -44,8 +46,14 @@ public final class PerfDetailProfiler{
     public static final int RENDER_FLUSH = 14;
     public static final int RENDER_FLOOR = 15;
     public static final int RENDER_LIGHTS = 16;
+    public static final int RENDER_SHADOW = 17;
+    public static final int RENDER_BLK_CACHE = 18;
+    public static final int RENDER_BLK_CACHE_REBUILD = 19;
+    public static final int RENDER_BLOOM = 20;
+    public static final int RENDER_POST_OVL = 21;
+    public static final int RENDER_BATCH_PURE = 22;
 
-    public static final int SECTION_COUNT = 17;
+    public static final int SECTION_COUNT = 23;
 
     private static final float[][] sectionSamples = new float[SECTION_COUNT][WINDOW];
     private static final float[] sectionSums = new float[SECTION_COUNT];
@@ -58,8 +66,10 @@ public final class PerfDetailProfiler{
     private static long frameCounter = 0L;
 
     // ---- Per-block-name buildingUpdate sampled breakdown ----
+    private static final int MAX_BLOCK_ID_SLOTS = 8192;
     private static final HashMap<String, BlockStat> blockStats = new HashMap<String, BlockStat>(128);
     private static final ArrayList<BlockStat> blockStatList = new ArrayList<BlockStat>(128);
+    private static BlockStat[] blockStatsById = new BlockStat[512];
     private static int buildingSamplePhase = 0;
     private static int buildingIterIndex = 0;
     private static int lastTotalBuildings = 0;
@@ -69,6 +79,24 @@ public final class PerfDetailProfiler{
     private static final int[] topBlockCounts = new int[TOP_BLOCK_SLOTS];
     private static final float[] topBlockMs = new float[TOP_BLOCK_SLOTS];
     private static int topBlockCount = 0;
+
+    // ---- Per-block-name sprite/draw-call sampled Top-5 breakdown ----
+    private static final HashMap<String, DrawBlockStat> drawBlockStats = new HashMap<String, DrawBlockStat>(128);
+    private static final ArrayList<DrawBlockStat> drawBlockStatList = new ArrayList<DrawBlockStat>(128);
+    private static DrawBlockStat[] drawBlockStatsById = new DrawBlockStat[512];
+    private static boolean drawCallSampleActive = false;
+    private static boolean hasDrawCallSample = false;
+    private static int sampleBlockDrawCalls = 0;
+    private static int sampleStatusDrawCalls = 0;
+    private static int sampleEntityDrawCalls = 0;
+    private static int lastBlockDrawCalls = 0;
+    private static int lastStatusDrawCalls = 0;
+    private static int lastEntityDrawCalls = 0;
+
+    private static final String[] topDrawBlockNames = new String[TOP_DRAW_BLOCK_SLOTS];
+    private static final int[] topDrawBlockInstances = new int[TOP_DRAW_BLOCK_SLOTS];
+    private static final int[] topDrawBlockCalls = new int[TOP_DRAW_BLOCK_SLOTS];
+    private static int topDrawBlockCount = 0;
 
     private static boolean enabled = false;
 
@@ -80,6 +108,16 @@ public final class PerfDetailProfiler{
         int lastCount;
 
         BlockStat(String name){
+            this.name = name;
+        }
+    }
+
+    private static final class DrawBlockStat{
+        final String name;
+        int frameInstances;
+        int frameCalls;
+
+        DrawBlockStat(String name){
             this.name = name;
         }
     }
@@ -110,16 +148,35 @@ public final class PerfDetailProfiler{
         }
         windowCursor = 0;
         windowFilled = 0;
+        frameCounter = 0L;
         buildingIterIndex = 0;
         lastTotalBuildings = 0;
         buildingFrameRecorded = false;
         blockStats.clear();
         blockStatList.clear();
+        Arrays.fill(blockStatsById, null);
         topBlockCount = 0;
         for(int i = 0; i < TOP_BLOCK_SLOTS; i++){
             topBlockNames[i] = null;
             topBlockCounts[i] = 0;
             topBlockMs[i] = 0f;
+        }
+        drawBlockStats.clear();
+        drawBlockStatList.clear();
+        Arrays.fill(drawBlockStatsById, null);
+        drawCallSampleActive = false;
+        hasDrawCallSample = false;
+        sampleBlockDrawCalls = 0;
+        sampleStatusDrawCalls = 0;
+        sampleEntityDrawCalls = 0;
+        lastBlockDrawCalls = 0;
+        lastStatusDrawCalls = 0;
+        lastEntityDrawCalls = 0;
+        topDrawBlockCount = 0;
+        for(int i = 0; i < TOP_DRAW_BLOCK_SLOTS; i++){
+            topDrawBlockNames[i] = null;
+            topDrawBlockInstances[i] = 0;
+            topDrawBlockCalls[i] = 0;
         }
     }
 
@@ -149,6 +206,143 @@ public final class PerfDetailProfiler{
         frameSectionNanos[STATE_OTHER] = rem > 0L ? rem : 0L;
     }
 
+    /**
+     * Computes pure SpriteBatch sort + vertex upload + GL submission time inside {@code Draw.flush()}
+     * by subtracting timed {@code Draw.draw(z, Runnable)} callbacks (excluding nested
+     * {@code RENDER_BLK_CACHE_REBUILD} which is already included inside {@code RENDER_BLK_CACHE}).
+     */
+    public static void recordRenderFlushBreakdown(){
+        if(!enabled) return;
+        long flushNs = frameSectionNanos[RENDER_FLUSH];
+        long callbacks = frameSectionNanos[RENDER_FLOOR]
+            + frameSectionNanos[RENDER_LIGHTS]
+            + frameSectionNanos[RENDER_SHADOW]
+            + frameSectionNanos[RENDER_BLK_CACHE]
+            + frameSectionNanos[RENDER_BLOOM]
+            + frameSectionNanos[RENDER_POST_OVL];
+        long rem = flushNs - callbacks;
+        frameSectionNanos[RENDER_BATCH_PURE] = rem > 0L ? rem : 0L;
+    }
+
+    /** Starts a lightweight sprite/draw-call sample on the first frame and every {@link #DRAW_CALL_SAMPLE_INTERVAL} frames. */
+    public static boolean beginDrawCallSampleIfDue(){
+        if(!enabled) return false;
+        if(hasDrawCallSample && (frameCounter % DRAW_CALL_SAMPLE_INTERVAL) != 0L){
+            drawCallSampleActive = false;
+            return false;
+        }
+        drawCallSampleActive = true;
+        sampleBlockDrawCalls = 0;
+        sampleStatusDrawCalls = 0;
+        sampleEntityDrawCalls = 0;
+        for(int i = 0, n = drawBlockStatList.size(); i < n; i++){
+            DrawBlockStat stat = drawBlockStatList.get(i);
+            stat.frameInstances = 0;
+            stat.frameCalls = 0;
+        }
+        return true;
+    }
+
+    public static boolean isDrawCallSampleActive(){
+        return enabled && drawCallSampleActive;
+    }
+
+    /** Records sprite/primitive submissions for a visible block on a sampled frame using O(1) block ID indexing. */
+    public static void recordBlockDrawCalls(int blockId, String blockName, int drawCalls){
+        if(!enabled || !drawCallSampleActive || drawCalls <= 0) return;
+        DrawBlockStat stat;
+        if(blockId >= 0 && blockId < MAX_BLOCK_ID_SLOTS){
+            if(blockId >= drawBlockStatsById.length){
+                int nextLen = drawBlockStatsById.length;
+                while(nextLen <= blockId && nextLen < MAX_BLOCK_ID_SLOTS){
+                    nextLen <<= 1;
+                }
+                if(nextLen > MAX_BLOCK_ID_SLOTS) nextLen = MAX_BLOCK_ID_SLOTS;
+                drawBlockStatsById = Arrays.copyOf(drawBlockStatsById, nextLen);
+            }
+            stat = drawBlockStatsById[blockId];
+            if(stat == null){
+                String key = blockName != null ? blockName : "unknown";
+                stat = drawBlockStats.get(key);
+                if(stat == null){
+                    stat = new DrawBlockStat(key);
+                    drawBlockStats.put(key, stat);
+                    drawBlockStatList.add(stat);
+                }
+                drawBlockStatsById[blockId] = stat;
+            }
+        }else{
+            String key = blockName != null ? blockName : "unknown";
+            stat = drawBlockStats.get(key);
+            if(stat == null){
+                stat = new DrawBlockStat(key);
+                drawBlockStats.put(key, stat);
+                drawBlockStatList.add(stat);
+            }
+        }
+        stat.frameInstances++;
+        stat.frameCalls += drawCalls;
+        sampleBlockDrawCalls += drawCalls;
+    }
+
+    public static void recordStatusDrawCalls(int drawCalls){
+        if(!enabled || !drawCallSampleActive || drawCalls <= 0) return;
+        sampleStatusDrawCalls += drawCalls;
+    }
+
+    public static void recordEntityDrawCalls(int drawCalls){
+        if(!enabled || !drawCallSampleActive || drawCalls <= 0) return;
+        sampleEntityDrawCalls += drawCalls;
+    }
+
+    /** Finalizes the sampled frame's draw-call totals and computes the Top-5 block sprite submitters. */
+    public static void endDrawCallSample(){
+        if(!enabled || !drawCallSampleActive){
+            drawCallSampleActive = false;
+            return;
+        }
+        drawCallSampleActive = false;
+        hasDrawCallSample = true;
+        lastBlockDrawCalls = sampleBlockDrawCalls;
+        lastStatusDrawCalls = sampleStatusDrawCalls;
+        lastEntityDrawCalls = sampleEntityDrawCalls;
+
+        topDrawBlockCount = 0;
+        for(int i = 0, n = drawBlockStatList.size(); i < n; i++){
+            DrawBlockStat stat = drawBlockStatList.get(i);
+            if(stat.frameCalls <= 0) continue;
+
+            int insertPos = -1;
+            int limit = topDrawBlockCount < TOP_DRAW_BLOCK_SLOTS ? topDrawBlockCount : TOP_DRAW_BLOCK_SLOTS;
+            for(int k = 0; k < limit; k++){
+                if(stat.frameCalls > topDrawBlockCalls[k]){
+                    insertPos = k;
+                    break;
+                }
+            }
+            if(insertPos == -1){
+                if(topDrawBlockCount < TOP_DRAW_BLOCK_SLOTS){
+                    insertPos = topDrawBlockCount;
+                }else{
+                    continue;
+                }
+            }
+
+            int last = Math.min(topDrawBlockCount, TOP_DRAW_BLOCK_SLOTS - 1);
+            for(int k = last; k > insertPos; k--){
+                topDrawBlockNames[k] = topDrawBlockNames[k - 1];
+                topDrawBlockInstances[k] = topDrawBlockInstances[k - 1];
+                topDrawBlockCalls[k] = topDrawBlockCalls[k - 1];
+            }
+            topDrawBlockNames[insertPos] = stat.name;
+            topDrawBlockInstances[insertPos] = stat.frameInstances;
+            topDrawBlockCalls[insertPos] = stat.frameCalls;
+            if(topDrawBlockCount < TOP_DRAW_BLOCK_SLOTS){
+                topDrawBlockCount++;
+            }
+        }
+    }
+
     /** Prepares rotated 1/8 sampling before iterating {@code Groups.build} for the current frame. */
     public static void beginBuildingFrame(){
         if(!enabled) return;
@@ -169,6 +363,38 @@ public final class PerfDetailProfiler{
     public static boolean shouldSampleNextBuilding(){
         int idx = buildingIterIndex++;
         return ((idx + buildingSamplePhase) & BUILDING_SAMPLE_MASK) == 0;
+    }
+
+    /** Records an exact building count increment and (when sampled) scaled update duration using O(1) block ID indexing. */
+    public static void recordBuildingUpdate(int blockId, String blockName, long measuredNanos, boolean sampled){
+        if(!enabled) return;
+        if(blockId >= 0 && blockId < MAX_BLOCK_ID_SLOTS){
+            if(blockId >= blockStatsById.length){
+                int nextLen = blockStatsById.length;
+                while(nextLen <= blockId && nextLen < MAX_BLOCK_ID_SLOTS){
+                    nextLen <<= 1;
+                }
+                if(nextLen > MAX_BLOCK_ID_SLOTS) nextLen = MAX_BLOCK_ID_SLOTS;
+                blockStatsById = Arrays.copyOf(blockStatsById, nextLen);
+            }
+            BlockStat stat = blockStatsById[blockId];
+            if(stat == null){
+                String key = blockName != null ? blockName : "unknown";
+                stat = blockStats.get(key);
+                if(stat == null){
+                    stat = new BlockStat(key);
+                    blockStats.put(key, stat);
+                    blockStatList.add(stat);
+                }
+                blockStatsById[blockId] = stat;
+            }
+            stat.frameCount++;
+            if(sampled && measuredNanos > 0L){
+                stat.frameScaledNanos += measuredNanos * BUILDING_SAMPLE_STRIDE;
+            }
+            return;
+        }
+        recordBuildingUpdate(blockName, measuredNanos, sampled);
     }
 
     /** Records an exact building count increment and (when sampled) scaled update duration. */
@@ -315,5 +541,44 @@ public final class PerfDetailProfiler{
     public static float topBlockMeanMs(int rank){
         if(rank < 0 || rank >= topBlockCount) return 0f;
         return topBlockMs[rank];
+    }
+
+    public static boolean hasDrawCallSample(){
+        return hasDrawCallSample;
+    }
+
+    public static int lastBlockDrawCalls(){
+        return lastBlockDrawCalls;
+    }
+
+    public static int lastStatusDrawCalls(){
+        return lastStatusDrawCalls;
+    }
+
+    public static int lastEntityDrawCalls(){
+        return lastEntityDrawCalls;
+    }
+
+    public static int lastTotalDrawCalls(){
+        return lastBlockDrawCalls + lastStatusDrawCalls + lastEntityDrawCalls;
+    }
+
+    public static int topDrawBlockCount(){
+        return topDrawBlockCount;
+    }
+
+    public static String topDrawBlockName(int rank){
+        if(rank < 0 || rank >= topDrawBlockCount) return "";
+        return topDrawBlockNames[rank];
+    }
+
+    public static int topDrawBlockInstances(int rank){
+        if(rank < 0 || rank >= topDrawBlockCount) return 0;
+        return topDrawBlockInstances[rank];
+    }
+
+    public static int topDrawBlockCalls(int rank){
+        if(rank < 0 || rank >= topDrawBlockCount) return 0;
+        return topDrawBlockCalls[rank];
     }
 }

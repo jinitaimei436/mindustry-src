@@ -52,6 +52,8 @@ public class Junction extends Block{
 
         @Override
         public void updateTile(){
+            int[] idxs = buffer.indexes;
+            if(idxs[0] <= 0 && idxs[1] <= 0 && idxs[2] <= 0 && idxs[3] <= 0) return;
 
             for(int i = 0; i < 4; i++){
                 if(buffer.indexes[i] > 0){

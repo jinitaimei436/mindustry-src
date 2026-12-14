@@ -102,6 +102,17 @@ public final class RenderOptimizationPolicy{
         return clampMode(mode) != MODE_OFF;
     }
 
+    /**
+     * Normalizes physical pixel zoom scale ({@code graphics.getWidth() / camera.width}) by display/UI
+     * density ({@code Scl.scl(1f)}, clamped to {@code >= 1f}) so high-DPI mobile screens trigger LOD
+     * and far-zoom batch cuts at the same logical tile size as 1x desktop screens.
+     */
+    public static float normalizeZoomScale(float rawScale, float dpScale){
+        if(!(rawScale > 0f) || rawScale == Float.POSITIVE_INFINITY) return 0f;
+        float effectiveDp = dpScale > 1f ? dpScale : 1f;
+        return rawScale / effectiveDp;
+    }
+
     public static boolean isHighDensity(int mode, int visibleDynamicBlocks){
         return clampMode(mode) == MODE_AGGRESSIVE && visibleDynamicBlocks >= HIGH_DENSITY_BLOCK_THRESHOLD;
     }

@@ -340,11 +340,8 @@ public class Renderer implements ApplicationListener{
 
         Draw.draw(Layer.background, this::drawBackground);
         Draw.draw(Layer.floor, detailedPerf ? this::drawFloorProfiled : blocks.floor::drawFloor);
-        Draw.draw(Layer.block - 1, blocks::drawShadows);
-        Draw.draw(Layer.block - 0.09f, () -> {
-            blocks.floor.beginDraw();
-            blocks.floor.drawLayer(CacheLayer.walls);
-        });
+        Draw.draw(Layer.block - 1, detailedPerf ? this::drawShadowsProfiled : blocks::drawShadows);
+        Draw.draw(Layer.block - 0.09f, detailedPerf ? this::drawWallLayerProfiled : this::drawWallLayer);
 
         Draw.drawRange(Layer.blockBuilding, () -> Draw.shader(Shaders.blockbuild, true), Draw::shader);
 
@@ -391,49 +388,61 @@ public class Renderer implements ApplicationListener{
         }
 
         if(enableDarkness){
-            Draw.draw(Layer.darkness, blocks::drawDarkness);
+            Draw.draw(Layer.darkness, detailedPerf ? this::drawDarknessProfiled : blocks::drawDarkness);
         }
 
         if(bloom != null){
             bloom.resize(graphics.getWidth(), graphics.getHeight());
             bloom.setBloomIntensity(settings.getInt("bloomintensity", 6) / 4f + 1f);
             bloom.blurPasses = settings.getInt("bloomblur", 1);
-            Draw.draw(Layer.bullet - 0.02f, bloom::capture);
-            Draw.draw(Layer.effect + 0.02f, bloom::render);
+            Draw.draw(Layer.bullet - 0.02f, detailedPerf ? this::bloomCaptureProfiled : bloom::capture);
+            Draw.draw(Layer.effect + 0.02f, detailedPerf ? this::bloomRenderProfiled : bloom::render);
         }
 
         control.input.drawCommanded();
 
-        Draw.draw(Layer.plans, overlays::drawBottom);
+        Draw.draw(Layer.plans, detailedPerf ? this::drawOverlaysBottomProfiled : overlays::drawBottom);
 
         if(animateShields && Shaders.shield != null){
             Draw.drawRange(Layer.shields, 1f, () -> {
                 if(RenderOptimizer.beginShieldFbo()){
+                    boolean perf = PerfDetailProfiler.isEnabled();
+                    long t0 = perf ? Time.nanos() : 0L;
                     effectBuffer.begin(Color.clear);
+                    if(perf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_POST_OVL, Time.timeSinceNanos(t0));
                 }
             }, () -> {
                 if(RenderOptimizer.endShieldFbo()){
+                    boolean perf = PerfDetailProfiler.isEnabled();
+                    long t0 = perf ? Time.nanos() : 0L;
                     effectBuffer.end();
                     effectBuffer.blit(Shaders.shield);
+                    if(perf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_POST_OVL, Time.timeSinceNanos(t0));
                 }
             });
 
             Draw.drawRange(Layer.buildBeam, 1f, () -> {
                 if(RenderOptimizer.beginBuildBeamFbo()){
+                    boolean perf = PerfDetailProfiler.isEnabled();
+                    long t0 = perf ? Time.nanos() : 0L;
                     effectBuffer.begin(Color.clear);
+                    if(perf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_POST_OVL, Time.timeSinceNanos(t0));
                 }
             }, () -> {
                 if(RenderOptimizer.endBuildBeamFbo()){
+                    boolean perf = PerfDetailProfiler.isEnabled();
+                    long t0 = perf ? Time.nanos() : 0L;
                     effectBuffer.end();
                     effectBuffer.blit(Shaders.buildBeam);
+                    if(perf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_POST_OVL, Time.timeSinceNanos(t0));
                 }
             });
         }
 
         Draw.reset();
 
-        Draw.draw(Layer.overlayUI, overlays::drawTop);
-        if(state.rules.fog) Draw.draw(Layer.fogOfWar, fog::drawFog);
+        Draw.draw(Layer.overlayUI, detailedPerf ? this::drawOverlaysTopProfiled : overlays::drawTop);
+        if(state.rules.fog) Draw.draw(Layer.fogOfWar, detailedPerf ? this::drawFogProfiled : fog::drawFog);
         Draw.draw(Layer.space, () -> {
             if(launchAnimator == null || landTime <= 0f) return;
             launchAnimator.drawLaunch();
@@ -445,13 +454,28 @@ public class Renderer implements ApplicationListener{
         }
 
         Events.fire(Trigger.drawOver);
-        perfT0 = detailedPerf ? Time.nanos() : 0L;
-        blocks.drawBlocks();
-        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_BLOCK_DRAW, Time.timeSinceNanos(perfT0));
+        boolean sampleDrawCalls = detailedPerf && PerfDetailProfiler.beginDrawCallSampleIfDue();
+        try{
+            perfT0 = detailedPerf ? Time.nanos() : 0L;
+            blocks.drawBlocks();
+            if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_BLOCK_DRAW, Time.timeSinceNanos(perfT0));
 
-        perfT0 = detailedPerf ? Time.nanos() : 0L;
-        Groups.draw.draw(Drawc::draw);
-        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_ENTITIES, Time.timeSinceNanos(perfT0));
+            if(sampleDrawCalls) SpriteBatch.totalDrawCalls = 0;
+            perfT0 = detailedPerf ? Time.nanos() : 0L;
+            Groups.draw.draw(Drawc::draw);
+            if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_ENTITIES, Time.timeSinceNanos(perfT0));
+            if(sampleDrawCalls){
+                long rawCalls = SpriteBatch.totalDrawCalls;
+                if(rawCalls > 0L){
+                    int calls = rawCalls > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int)rawCalls;
+                    PerfDetailProfiler.recordEntityDrawCalls(calls);
+                }
+            }
+        }finally{
+            if(sampleDrawCalls){
+                PerfDetailProfiler.endDrawCallSample();
+            }
+        }
 
         if(settings.getBool("drawhitboxes")){
             DebugCollisionRenderer.draw();
@@ -463,16 +487,74 @@ public class Renderer implements ApplicationListener{
         Draw.reset();
         perfT0 = detailedPerf ? Time.nanos() : 0L;
         Draw.flush();
-        if(detailedPerf) PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_FLUSH, Time.timeSinceNanos(perfT0));
+        if(detailedPerf){
+            PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_FLUSH, Time.timeSinceNanos(perfT0));
+            PerfDetailProfiler.recordRenderFlushBreakdown();
+        }
         Draw.sort(false);
 
         Events.fire(Trigger.postDraw);
+    }
+
+    private void drawWallLayer(){
+        blocks.floor.beginDraw();
+        blocks.floor.drawLayer(CacheLayer.walls);
+    }
+
+    private void drawWallLayerProfiled(){
+        long t0 = Time.nanos();
+        drawWallLayer();
+        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_FLOOR, Time.timeSinceNanos(t0));
     }
 
     private void drawFloorProfiled(){
         long t0 = Time.nanos();
         blocks.floor.drawFloor();
         PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_FLOOR, Time.timeSinceNanos(t0));
+    }
+
+    private void drawShadowsProfiled(){
+        long t0 = Time.nanos();
+        blocks.drawShadows();
+        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_SHADOW, Time.timeSinceNanos(t0));
+    }
+
+    private void drawDarknessProfiled(){
+        long t0 = Time.nanos();
+        blocks.drawDarkness();
+        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_POST_OVL, Time.timeSinceNanos(t0));
+    }
+
+    private void bloomCaptureProfiled(){
+        if(bloom == null) return;
+        long t0 = Time.nanos();
+        bloom.capture();
+        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_BLOOM, Time.timeSinceNanos(t0));
+    }
+
+    private void bloomRenderProfiled(){
+        if(bloom == null) return;
+        long t0 = Time.nanos();
+        bloom.render();
+        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_BLOOM, Time.timeSinceNanos(t0));
+    }
+
+    private void drawOverlaysBottomProfiled(){
+        long t0 = Time.nanos();
+        overlays.drawBottom();
+        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_POST_OVL, Time.timeSinceNanos(t0));
+    }
+
+    private void drawOverlaysTopProfiled(){
+        long t0 = Time.nanos();
+        overlays.drawTop();
+        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_POST_OVL, Time.timeSinceNanos(t0));
+    }
+
+    private void drawFogProfiled(){
+        long t0 = Time.nanos();
+        fog.drawFog();
+        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_POST_OVL, Time.timeSinceNanos(t0));
     }
 
     protected void drawBackground(){

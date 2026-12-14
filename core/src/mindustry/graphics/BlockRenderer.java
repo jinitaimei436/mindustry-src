@@ -11,6 +11,7 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.content.*;
+import mindustry.core.PerfDetailProfiler;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
@@ -717,8 +718,11 @@ public class BlockRenderer{
                 float z = BuildingCacheLayer.layers[layer];
 
                 Draw.draw(z, () -> {
+                    boolean detailedPerf = PerfDetailProfiler.isEnabled();
+                    long cacheT0 = detailedPerf ? Time.nanos() : 0L;
                     if(layer == 0){
                         if(!dirtyChunks.isEmpty()){
+                            long rebuildT0 = detailedPerf ? Time.nanos() : 0L;
                             int maxDirty = RenderOptimizer.getMaxDirtyChunksPerFrame();
                             if(maxDirty <= 0 || dirtyChunks.size <= maxDirty){
                                 dirtyChunks.each(c -> {
@@ -751,6 +755,9 @@ public class BlockRenderer{
                                     }
                                 }
                             }
+                            if(detailedPerf){
+                                PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_BLK_CACHE_REBUILD, Time.timeSinceNanos(rebuildT0));
+                            }
                         }
 
                         //minor optimization: don't transfer the matrix every time
@@ -766,6 +773,9 @@ public class BlockRenderer{
                         cachesToDraw.each(sprites::draw);
                         sprites.end();
                     });
+                    if(detailedPerf){
+                        PerfDetailProfiler.addNanos(PerfDetailProfiler.RENDER_BLK_CACHE, Time.timeSinceNanos(cacheT0));
+                    }
                 });
             }
         }
@@ -774,6 +784,8 @@ public class BlockRenderer{
             blockDrawTotal.clear();
             blockDrawSprites.clear();
         }
+
+        boolean sampleDrawCalls = PerfDetailProfiler.isDrawCallSampleActive();
 
         //draw most tile stuff
         for(int i = 0; i < tileview.size; i++){
@@ -828,6 +840,13 @@ public class BlockRenderer{
                     blockDrawTotal.increment(block, 1);
                     if(SpriteBatch.totalDrawCalls > 0) blockDrawSprites.increment(block, (int)SpriteBatch.totalDrawCalls);
                 }
+                if(sampleDrawCalls){
+                    long rawCalls = SpriteBatch.totalDrawCalls;
+                    if(rawCalls > 0L){
+                        int calls = rawCalls > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int)rawCalls;
+                        PerfDetailProfiler.recordBlockDrawCalls((int)block.id, block.name, calls);
+                    }
+                }
             }
         }
 
@@ -881,19 +900,35 @@ public class BlockRenderer{
                 }
 
                 if(drawCracks && build.damaged()){
+                    if(sampleDrawCalls) SpriteBatch.totalDrawCalls = 0;
                     Draw.z(Layer.blockCracks);
                     build.drawCracks();
+                    if(sampleDrawCalls && build.block != null){
+                        long rawCalls = SpriteBatch.totalDrawCalls;
+                        if(rawCalls > 0L){
+                            int calls = rawCalls > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int)rawCalls;
+                            PerfDetailProfiler.recordBlockDrawCalls((int)build.block.id, build.block.name, calls);
+                        }
+                    }
                 }
             }
         }
 
         if(renderer.drawStatus && RenderOptimizer.shouldDrawBlockStatus()){
+            if(sampleDrawCalls) SpriteBatch.totalDrawCalls = 0;
             for(int i = 0; i < tileWithConsumerView.size; i++){
                 Building build = tileWithConsumerView.items[i];
                 if(!build.isAdded() || build.tile == null || build.tile.build != build) continue;
                 if(build.wasVisible){
                     //always guaranteed to be player team
                     build.drawStatus();
+                }
+            }
+            if(sampleDrawCalls){
+                long rawCalls = SpriteBatch.totalDrawCalls;
+                if(rawCalls > 0L){
+                    int calls = rawCalls > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int)rawCalls;
+                    PerfDetailProfiler.recordStatusDrawCalls(calls);
                 }
             }
         }else if(renderer.drawStatus && Lod.l2 && tileWithConsumerView.size > 0){

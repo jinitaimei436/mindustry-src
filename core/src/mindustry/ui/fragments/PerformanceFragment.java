@@ -33,7 +33,7 @@ public class PerformanceFragment{
         bulletUpdate, Pal.redDust
     );
 
-    private final StringBuilder detailBuf = new StringBuilder(512);
+    private final StringBuilder detailBuf = new StringBuilder(1024);
     private long lastDetailRefresh = 0L;
     private String cachedStateText = "";
     private String cachedBuildText = "";
@@ -182,7 +182,7 @@ public class PerformanceFragment{
         }
         cachedBuildText = detailBuf.toString();
 
-        // 4. render breakdown (mean / 120f peak)
+        // 4. render breakdown (mean / 120f peak) + flush dissection + Top-5 sprite submitters
         detailBuf.setLength(0);
         if(RenderOptimizer.isEnabled()){
             detailBuf.append("-- render (均/峰ms 减批:").append(RenderOptimizer.getLastFrameSavedDraws()).append(") --\n");
@@ -191,7 +191,24 @@ public class PerformanceFragment{
         }
         appendSecLine(detailBuf, "blkCull  ", PerfDetailProfiler.RENDER_BLOCK_CULL, "blkDraw ", PerfDetailProfiler.RENDER_BLOCK_DRAW);
         appendSecLine(detailBuf, "entities ", PerfDetailProfiler.RENDER_ENTITIES, "flush   ", PerfDetailProfiler.RENDER_FLUSH);
+        appendSecLine(detailBuf, " -pure   ", PerfDetailProfiler.RENDER_BATCH_PURE, " -bloom ", PerfDetailProfiler.RENDER_BLOOM);
         appendSecLine(detailBuf, " -floor  ", PerfDetailProfiler.RENDER_FLOOR, " -light ", PerfDetailProfiler.RENDER_LIGHTS);
+        appendSecLine(detailBuf, " -shadow ", PerfDetailProfiler.RENDER_SHADOW, " -cache ", PerfDetailProfiler.RENDER_BLK_CACHE);
+        appendSecLine(detailBuf, " -cReb   ", PerfDetailProfiler.RENDER_BLK_CACHE_REBUILD, " -post  ", PerfDetailProfiler.RENDER_POST_OVL);
+        if(PerfDetailProfiler.hasDrawCallSample()){
+            detailBuf.append("Spr:").append(PerfDetailProfiler.lastTotalDrawCalls())
+                .append(" B:").append(PerfDetailProfiler.lastBlockDrawCalls())
+                .append(" St:").append(PerfDetailProfiler.lastStatusDrawCalls())
+                .append(" E:").append(PerfDetailProfiler.lastEntityDrawCalls());
+            int topSpr = PerfDetailProfiler.topDrawBlockCount();
+            for(int i = 0; i < topSpr; i++){
+                detailBuf.append('\n')
+                    .append(i + 1).append(". ")
+                    .append(PerfDetailProfiler.topDrawBlockName(i))
+                    .append(" x").append(PerfDetailProfiler.topDrawBlockInstances(i))
+                    .append(": ").append(PerfDetailProfiler.topDrawBlockCalls(i));
+            }
+        }
         trimTrailingNewline(detailBuf);
         cachedRenderText = detailBuf.toString();
     }

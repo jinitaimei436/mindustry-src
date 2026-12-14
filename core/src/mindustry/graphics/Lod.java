@@ -1,6 +1,7 @@
 package mindustry.graphics;
 
 import arc.math.*;
+import arc.scene.ui.layout.*;
 
 import static arc.Core.*;
 
@@ -17,7 +18,8 @@ public class Lod{
     public static float alpha2 = 1f;
 
     public static void update(){
-        float scale = graphics.getWidth() / camera.width;
+        float rawScale = camera.width > 0f ? (graphics.getWidth() / camera.width) : 0f;
+        float scale = RenderOptimizationPolicy.normalizeZoomScale(rawScale, Scl.scl(1f));
         RenderOptimizer.updateZoomScale(scale);
 
         if(disable){

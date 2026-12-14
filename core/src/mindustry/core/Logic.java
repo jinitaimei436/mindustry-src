@@ -48,12 +48,22 @@ public class Logic implements ApplicationListener{
             if(sample){
                 long t0 = Time.nanos();
                 b.update();
-                String name = b.block != null ? b.block.name : "unknown";
-                PerfDetailProfiler.recordBuildingUpdate(name, Time.timeSinceNanos(t0), true);
+                Block block = b.block;
+                PerfDetailProfiler.recordBuildingUpdate(
+                    block != null ? (int)block.id : -1,
+                    block != null ? block.name : "unknown",
+                    Time.timeSinceNanos(t0),
+                    true
+                );
             }else{
                 b.update();
-                String name = b.block != null ? b.block.name : "unknown";
-                PerfDetailProfiler.recordBuildingUpdate(name, 0L, false);
+                Block block = b.block;
+                PerfDetailProfiler.recordBuildingUpdate(
+                    block != null ? (int)block.id : -1,
+                    block != null ? block.name : "unknown",
+                    0L,
+                    false
+                );
             }
         }
     };
