@@ -17,7 +17,12 @@ public class LogicOptimizationPolicyTests{
         assertEquals(0, LogicOptimizationPolicy.getBlockedDumpBackoffFrames(off));
         assertEquals(0, LogicOptimizationPolicy.getIdleUnloaderBackoffFrames(off));
         assertEquals(0, LogicOptimizationPolicy.getIdleBridgeBackoffFrames(off));
+        assertEquals(0, LogicOptimizationPolicy.getEmptyBridgeBackoffFrames(off));
         assertEquals(0, LogicOptimizationPolicy.getIdleMendBackoffFrames(off));
+        assertEquals(0, LogicOptimizationPolicy.getJammedJunctionBackoffFrames(off));
+        assertEquals(0, LogicOptimizationPolicy.getBlockedPumpBackoffFrames(off));
+        assertEquals(0, LogicOptimizationPolicy.getBlockedLandingPadBackoffFrames(off));
+        assertEquals(0, LogicOptimizationPolicy.getSteadyProjectorBackoffFrames(off));
         assertEquals(0, LogicOptimizationPolicy.getIdleTurretBackoffFrames(off));
         assertFalse(LogicOptimizationPolicy.shouldSkipCooledIdleCrafterWork(off));
         assertFalse(LogicOptimizationPolicy.shouldUseCoarsePresenceShortCircuit(off));
@@ -42,7 +47,12 @@ public class LogicOptimizationPolicyTests{
         assertTrue(LogicOptimizationPolicy.getBlockedDumpBackoffFrames(std) > 0);
         assertTrue(LogicOptimizationPolicy.getIdleUnloaderBackoffFrames(std) > 0);
         assertTrue(LogicOptimizationPolicy.getIdleBridgeBackoffFrames(std) > 0);
+        assertTrue(LogicOptimizationPolicy.getEmptyBridgeBackoffFrames(std) > LogicOptimizationPolicy.getIdleBridgeBackoffFrames(std));
         assertTrue(LogicOptimizationPolicy.getIdleMendBackoffFrames(std) > 0);
+        assertTrue(LogicOptimizationPolicy.getJammedJunctionBackoffFrames(std) > 0);
+        assertTrue(LogicOptimizationPolicy.getBlockedPumpBackoffFrames(std) > 0);
+        assertTrue(LogicOptimizationPolicy.getBlockedLandingPadBackoffFrames(std) > 0);
+        assertTrue(LogicOptimizationPolicy.getSteadyProjectorBackoffFrames(std) > 0);
         assertTrue(LogicOptimizationPolicy.getIdleTurretBackoffFrames(std) > 0);
         // Standard idle turret wake cycle evenly divides vanilla 20-tick targetInterval.
         assertEquals(0, 20 % (LogicOptimizationPolicy.getIdleTurretBackoffFrames(std) + 1));
@@ -59,7 +69,12 @@ public class LogicOptimizationPolicyTests{
         assertTrue(LogicOptimizationPolicy.getBlockedDumpBackoffFrames(agg) > LogicOptimizationPolicy.getBlockedDumpBackoffFrames(std));
         assertTrue(LogicOptimizationPolicy.getIdleUnloaderBackoffFrames(agg) > LogicOptimizationPolicy.getIdleUnloaderBackoffFrames(std));
         assertTrue(LogicOptimizationPolicy.getIdleBridgeBackoffFrames(agg) > LogicOptimizationPolicy.getIdleBridgeBackoffFrames(std));
+        assertTrue(LogicOptimizationPolicy.getEmptyBridgeBackoffFrames(agg) > LogicOptimizationPolicy.getEmptyBridgeBackoffFrames(std));
         assertTrue(LogicOptimizationPolicy.getIdleMendBackoffFrames(agg) > LogicOptimizationPolicy.getIdleMendBackoffFrames(std));
+        assertTrue(LogicOptimizationPolicy.getJammedJunctionBackoffFrames(agg) > LogicOptimizationPolicy.getJammedJunctionBackoffFrames(std));
+        assertTrue(LogicOptimizationPolicy.getBlockedPumpBackoffFrames(agg) > LogicOptimizationPolicy.getBlockedPumpBackoffFrames(std));
+        assertTrue(LogicOptimizationPolicy.getBlockedLandingPadBackoffFrames(agg) > LogicOptimizationPolicy.getBlockedLandingPadBackoffFrames(std));
+        assertTrue(LogicOptimizationPolicy.getSteadyProjectorBackoffFrames(agg) > LogicOptimizationPolicy.getSteadyProjectorBackoffFrames(std));
         assertTrue(LogicOptimizationPolicy.getIdleTurretBackoffFrames(agg) > LogicOptimizationPolicy.getIdleTurretBackoffFrames(std));
         // Aggressive idle turret wake cycle evenly divides 40-tick (2x) targetInterval.
         assertEquals(0, 40 % (LogicOptimizationPolicy.getIdleTurretBackoffFrames(agg) + 1));

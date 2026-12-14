@@ -170,6 +170,7 @@ public class Unloader extends Block{
 
             super.onProximityUpdate();
             idleBackoff = 0;
+            noSleep();
             Pools.freeAll(possibleBlocks, true);
             possibleBlocks.clear();
 
@@ -195,21 +196,41 @@ public class Unloader extends Block{
         }
 
         @Override
+        public boolean tryFastBackoffTick(){
+            if(!LogicOptimizer.isEnabled() || !enabled || cheating() || block.hasConsumers || efficiency != 1f){
+                if(idleBackoff > 0 && !LogicOptimizer.isEnabled()){
+                    idleBackoff = 0;
+                }
+                return false;
+            }
+            if(possibleBlocks.size < 2){
+                idleBackoff = 0;
+                return false;
+            }
+            if(idleBackoff > 0){
+                unloadTimer = Math.min(unloadTimer + delta(), speed);
+                idleBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
+            }
+            float nextTimer = unloadTimer + delta();
+            if(nextTimer < speed){
+                unloadTimer = nextTimer;
+                return true;
+            }
+            return false;
+        }
+
+        @Override
         public void updateTile(){
             int pbs = possibleBlocks.size;
             if(pbs < 2){
                 unloadTimer += delta();
                 idleBackoff = 0;
-                return;
-            }
-            if(idleBackoff > 0){
-                if(LogicOptimizer.isEnabled()){
-                    unloadTimer = Math.min(unloadTimer + delta(), speed);
-                    idleBackoff--;
-                    LogicOptimizer.recordBackoffSkip();
-                    return;
+                if(LogicOptimizer.isEnabled() && Math.abs(timeScale - 1f) <= 0.000001f && timeScaleDuration <= 0f){
+                    sleep();
                 }
-                idleBackoff = 0;
+                return;
             }
             if((unloadTimer += delta()) < speed) return;
             var pbi = possibleBlocks.items;
@@ -428,6 +449,7 @@ public class Unloader extends Block{
             int id = revision == 1 ? read.s() : read.b();
             sortItem = id == -1 ? null : content.item(id);
             idleBackoff = 0;
+            noSleep();
         }
     }
 }

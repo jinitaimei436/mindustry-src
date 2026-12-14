@@ -50,16 +50,36 @@ public final class LogicOptimizationPolicy{
     public static final int AGGRESSIVE_DUMP_BACKOFF_FRAMES = 10;
 
     /** Idle or downstream-blocked unloader backoff frames. */
-    public static final int STANDARD_UNLOADER_BACKOFF_FRAMES = 4;
-    public static final int AGGRESSIVE_UNLOADER_BACKOFF_FRAMES = 10;
+    public static final int STANDARD_UNLOADER_BACKOFF_FRAMES = 8;
+    public static final int AGGRESSIVE_UNLOADER_BACKOFF_FRAMES = 16;
 
-    /** Idle or downstream-blocked item/liquid bridge backoff frames. */
-    public static final int STANDARD_BRIDGE_BACKOFF_FRAMES = 5;
-    public static final int AGGRESSIVE_BRIDGE_BACKOFF_FRAMES = 12;
+    /** Downstream-blocked item/liquid bridge backoff frames. */
+    public static final int STANDARD_BRIDGE_BACKOFF_FRAMES = 6;
+    public static final int AGGRESSIVE_BRIDGE_BACKOFF_FRAMES = 14;
 
-    /** Steady-state idle mend-projector backoff frames while charging below reload. */
-    public static final int STANDARD_MEND_BACKOFF_FRAMES = 6;
-    public static final int AGGRESSIVE_MEND_BACKOFF_FRAMES = 15;
+    /** Empty idle item/liquid bridge backoff frames (instant wakeup on item/liquid arrival or link change). */
+    public static final int STANDARD_EMPTY_BRIDGE_BACKOFF_FRAMES = 15;
+    public static final int AGGRESSIVE_EMPTY_BRIDGE_BACKOFF_FRAMES = 30;
+
+    /** Steady-state idle mend-projector backoff frames while charging below reload (0-frame drift per-tick guard). */
+    public static final int STANDARD_MEND_BACKOFF_FRAMES = 15;
+    public static final int AGGRESSIVE_MEND_BACKOFF_FRAMES = 30;
+
+    /** Jammed junction backoff frames (only entered when all non-empty lanes are ready and blocked). */
+    public static final int STANDARD_JUNCTION_BACKOFF_FRAMES = 6;
+    public static final int AGGRESSIVE_JUNCTION_BACKOFF_FRAMES = 14;
+
+    /** Full & downstream-blocked pump / water-extractor backoff frames. */
+    public static final int STANDARD_PUMP_BACKOFF_FRAMES = 8;
+    public static final int AGGRESSIVE_PUMP_BACKOFF_FRAMES = 16;
+
+    /** Full & output-blocked or unconfigured idle landing-pad backoff frames. */
+    public static final int STANDARD_LANDING_PAD_BACKOFF_FRAMES = 8;
+    public static final int AGGRESSIVE_LANDING_PAD_BACKOFF_FRAMES = 16;
+
+    /** Steady-state force/overdrive projector fast-path backoff frames (0-frame drift per-tick guard). */
+    public static final int STANDARD_PROJECTOR_BACKOFF_FRAMES = 15;
+    public static final int AGGRESSIVE_PROJECTOR_BACKOFF_FRAMES = 30;
 
     /**
      * Idle no-target settled turret backoff frames.
@@ -144,10 +164,45 @@ public final class LogicOptimizationPolicy{
         return 0;
     }
 
+    public static int getEmptyBridgeBackoffFrames(int mode){
+        int m = clampMode(mode);
+        if(m == MODE_STANDARD) return STANDARD_EMPTY_BRIDGE_BACKOFF_FRAMES;
+        if(m == MODE_AGGRESSIVE) return AGGRESSIVE_EMPTY_BRIDGE_BACKOFF_FRAMES;
+        return 0;
+    }
+
     public static int getIdleMendBackoffFrames(int mode){
         int m = clampMode(mode);
         if(m == MODE_STANDARD) return STANDARD_MEND_BACKOFF_FRAMES;
         if(m == MODE_AGGRESSIVE) return AGGRESSIVE_MEND_BACKOFF_FRAMES;
+        return 0;
+    }
+
+    public static int getJammedJunctionBackoffFrames(int mode){
+        int m = clampMode(mode);
+        if(m == MODE_STANDARD) return STANDARD_JUNCTION_BACKOFF_FRAMES;
+        if(m == MODE_AGGRESSIVE) return AGGRESSIVE_JUNCTION_BACKOFF_FRAMES;
+        return 0;
+    }
+
+    public static int getBlockedPumpBackoffFrames(int mode){
+        int m = clampMode(mode);
+        if(m == MODE_STANDARD) return STANDARD_PUMP_BACKOFF_FRAMES;
+        if(m == MODE_AGGRESSIVE) return AGGRESSIVE_PUMP_BACKOFF_FRAMES;
+        return 0;
+    }
+
+    public static int getBlockedLandingPadBackoffFrames(int mode){
+        int m = clampMode(mode);
+        if(m == MODE_STANDARD) return STANDARD_LANDING_PAD_BACKOFF_FRAMES;
+        if(m == MODE_AGGRESSIVE) return AGGRESSIVE_LANDING_PAD_BACKOFF_FRAMES;
+        return 0;
+    }
+
+    public static int getSteadyProjectorBackoffFrames(int mode){
+        int m = clampMode(mode);
+        if(m == MODE_STANDARD) return STANDARD_PROJECTOR_BACKOFF_FRAMES;
+        if(m == MODE_AGGRESSIVE) return AGGRESSIVE_PROJECTOR_BACKOFF_FRAMES;
         return 0;
     }
 

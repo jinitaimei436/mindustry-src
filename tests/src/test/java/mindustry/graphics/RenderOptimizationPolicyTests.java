@@ -102,19 +102,19 @@ public class RenderOptimizationPolicyTests{
         assertFalse(RenderOptimizationPolicy.shouldSimplifyMultiDraw(agg, true, false));
         assertTrue(RenderOptimizationPolicy.shouldDrawBlockCracks(agg, true, false));
 
-        // Mid-far zoom or high density triggers aggressive cuts
+        // Mid-far zoom triggers aggressive cuts; pan-sensitive highDensity never snaps lights/glows/multi-draw
         assertFalse(RenderOptimizationPolicy.shouldDrawConveyorItems(agg, 0.90f, false));
         assertFalse(RenderOptimizationPolicy.shouldDrawConveyorItems(agg, 2.0f, true));
         assertFalse(RenderOptimizationPolicy.shouldAnimateConveyorBelt(agg, 0.90f, false));
         assertFalse(RenderOptimizationPolicy.shouldDrawPowerLasers(agg, false, false));
-        assertFalse(RenderOptimizationPolicy.shouldDrawPowerLasers(agg, true, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawPowerLasers(agg, true, true));
         assertTrue(RenderOptimizationPolicy.shouldSimplifyMultiDraw(agg, false, false));
-        assertTrue(RenderOptimizationPolicy.shouldSimplifyMultiDraw(agg, true, true));
+        assertFalse(RenderOptimizationPolicy.shouldSimplifyMultiDraw(agg, true, true));
         assertFalse(RenderOptimizationPolicy.shouldDrawBlockCracks(agg, false, false));
     }
 
     @Test
-    void lightViewportClippingAndBudgetsProtectImportantLights(){
+    void lightViewportClippingAndProgressiveFadeAvoidFlickerAndPopping(){
         // Viewport [100, 300] x [100, 200]
         assertTrue(RenderOptimizationPolicy.isCircleInViewport(150f, 150f, 10f, 100f, 100f, 300f, 200f));
         assertTrue(RenderOptimizationPolicy.isCircleInViewport(85f, 150f, 20f, 100f, 100f, 300f, 200f));
@@ -123,27 +123,43 @@ public class RenderOptimizationPolicyTests{
         assertTrue(RenderOptimizationPolicy.isSegmentInViewport(50f, 150f, 110f, 150f, 4f, 100f, 100f, 300f, 200f));
         assertFalse(RenderOptimizationPolicy.isSegmentInViewport(10f, 10f, 80f, 80f, 5f, 100f, 100f, 300f, 200f));
 
-        // Standard mode: static block lights cap at 220 so dynamic unit/bullet lights retain guaranteed headroom up to 320 (and 420 for important)
+        int off = RenderOptimizationPolicy.MODE_OFF;
         int std = RenderOptimizationPolicy.MODE_STANDARD;
-        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 219, false, true, true));
-        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 220, false, true, true));
-        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 220, false, true, false));
-        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 319, false, true, false));
-        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 40f, 0.4f, 320, false, true, false));
-        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 120f, 0.7f, 350, false, true, false));
-        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(std, 120f, 0.7f, 420, false, true, false));
-
-        // Aggressive mode: trims small decorative static block lights at far zoom / high density,
-        // while keeping dynamic unit/bullet lights and important large lights visible
         int agg = RenderOptimizationPolicy.MODE_AGGRESSIVE;
-        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 40f, 0.4f, 10, true, false, true));
-        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 40f, 0.4f, 10, false, false, true));
-        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 40f, 0.4f, 10, true, true, true));
-        // Static block lights cap at 56, leaving 56..95 reserved for units/bullets (even small bullet lights!)
-        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 80f, 0.5f, 56, true, false, true));
-        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 40f, 0.4f, 56, false, true, false));
-        assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 120f, 0.7f, 100, false, true, false));
-        assertFalse(RenderOptimizationPolicy.shouldAcceptCircleLight(agg, 120f, 0.7f, 144, false, true, false));
+
+        // MODE_OFF never fades lights
+        assertEquals(1f, RenderOptimizationPolicy.getCircleLightOpacityScale(off, 25f, 0.4f, 5000, 0.2f, true), 1e-5f);
+
+        // No low first-come-first-served cap (56 or 220 must NOT drop static lights and cause quadrant blackouts)
+        assertEquals(1f, RenderOptimizationPolicy.getCircleLightOpacityScale(std, 40f, 0.5f, 500, 1.5f, true), 1e-5f);
+        assertEquals(1f, RenderOptimizationPolicy.getCircleLightOpacityScale(agg, 60f, 0.5f, 500, 1.8f, true), 1e-5f);
+
+        // Dynamic unit/bullet lights and large important lights (>= 90 radius) never fade even at extreme overview zoom
+        assertEquals(1f, RenderOptimizationPolicy.getCircleLightOpacityScale(std, 20f, 0.4f, 500, 0.2f, false), 1e-5f);
+        assertEquals(1f, RenderOptimizationPolicy.getCircleLightOpacityScale(agg, 20f, 0.4f, 500, 0.2f, false), 1e-5f);
+        assertEquals(1f, RenderOptimizationPolicy.getCircleLightOpacityScale(agg, 120f, 0.7f, 500, 0.2f, true), 1e-5f);
+
+        // Standard mode: small static light (r=40) stays 1.0 when screenRadius >= 44, smoothly fades in (16..44), 0.0 <= 16
+        float stdNear = RenderOptimizationPolicy.getCircleLightOpacityScale(std, 40f, 0.5f, 10, 1.2f, true);   // screenR = 48
+        float stdMid = RenderOptimizationPolicy.getCircleLightOpacityScale(std, 40f, 0.5f, 10, 0.75f, true);   // screenR = 30
+        float stdFar = RenderOptimizationPolicy.getCircleLightOpacityScale(std, 40f, 0.5f, 10, 0.35f, true);   // screenR = 14
+        assertEquals(1f, stdNear, 1e-5f);
+        assertTrue(stdMid > 0.1f && stdMid < 0.9f);
+        assertEquals(0f, stdFar, 1e-5f);
+
+        // Aggressive mode: small static light (r=60) smoothly fades across screenRadius 88 -> 38 (zoom 1.47 -> 0.63)
+        float aggNear = RenderOptimizationPolicy.getCircleLightOpacityScale(agg, 60f, 0.5f, 10, 1.6f, true);   // screenR = 96
+        float aggMid = RenderOptimizationPolicy.getCircleLightOpacityScale(agg, 60f, 0.5f, 10, 1.05f, true);   // screenR = 63
+        float aggFar = RenderOptimizationPolicy.getCircleLightOpacityScale(agg, 60f, 0.5f, 10, 0.55f, true);   // screenR = 33
+        assertEquals(1f, aggNear, 1e-5f);
+        assertTrue(aggMid > 0.1f && aggMid < 0.9f);
+        assertEquals(0f, aggFar, 1e-5f);
+
+        // Emergency runaway ceilings still protect against pathological light spam
+        assertEquals(0f, RenderOptimizationPolicy.getCircleLightOpacityScale(std, 40f, 0.5f, RenderOptimizationPolicy.STANDARD_MAX_BLOCK_CIRCLE_LIGHTS, 2.0f, true), 1e-5f);
+        assertEquals(1f, RenderOptimizationPolicy.getCircleLightOpacityScale(std, 40f, 0.5f, RenderOptimizationPolicy.STANDARD_MAX_BLOCK_CIRCLE_LIGHTS, 2.0f, false), 1e-5f);
+        assertEquals(0f, RenderOptimizationPolicy.getCircleLightOpacityScale(agg, 60f, 0.5f, RenderOptimizationPolicy.AGGRESSIVE_MAX_BLOCK_CIRCLE_LIGHTS, 2.0f, true), 1e-5f);
+        assertEquals(1f, RenderOptimizationPolicy.getCircleLightOpacityScale(agg, 40f, 0.5f, RenderOptimizationPolicy.AGGRESSIVE_MAX_BLOCK_CIRCLE_LIGHTS, 2.0f, false), 1e-5f);
     }
 
     @Test
@@ -185,49 +201,58 @@ public class RenderOptimizationPolicyTests{
         int std = RenderOptimizationPolicy.MODE_STANDARD;
         int agg = RenderOptimizationPolicy.MODE_AGGRESSIVE;
 
-        // Standard mode zoomed IN (>= 1.8f): preserves 100% vanilla bridge, power laser, and projector details.
+        // Standard mode zoomed IN (>= 2.05f): preserves 100% vanilla bridge, power laser, and projector details.
         assertTrue(RenderOptimizationPolicy.shouldDrawBridgeSpan(std, true, true));
         assertTrue(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(std, 1.8f, false));
-        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeArrows(std, 1.8f, true, false));
+        assertEquals(1f, RenderOptimizationPolicy.getBridgeArrowAlpha(std, 2.05f, 1f), 1e-5f);
         assertTrue(RenderOptimizationPolicy.shouldDrawPowerLaserCaps(std, 1.8f, false));
         assertTrue(RenderOptimizationPolicy.shouldDrawProjectorOverlay(std, true, true));
-        assertTrue(RenderOptimizationPolicy.shouldDrawProjectorLines(std, 1.8f, true, false));
+        assertEquals(1f, RenderOptimizationPolicy.getProjectorLineAlpha(std, 1.85f, 1f), 1e-5f);
         assertTrue(RenderOptimizationPolicy.shouldDrawBlockStatus(std, true, true));
 
-        // Standard mode zoomed OUT (~1.1f mega-base view): hides arrows, end-caps, and pulsing projector squares,
-        // while still keeping bridge lines, power lines, projector top glow, and status dots visible.
+        // Mid-zoom progressive fade: projector fluorescent squares & bridge arrows smoothly interpolate in (0, 1)
+        float midArrowStd = RenderOptimizationPolicy.getBridgeArrowAlpha(std, 1.80f, 1f);
+        float midProjStd = RenderOptimizationPolicy.getProjectorLineAlpha(std, 1.60f, 1f);
+        assertTrue(midArrowStd > 0.1f && midArrowStd < 0.9f);
+        assertTrue(midProjStd > 0.1f && midProjStd < 0.9f);
+
+        // Standard mode zoomed OUT (~1.1f mega-base view): arrows, end-caps, and pulsing projector squares have smoothly faded to 0,
+        // while bridge lines, power lines, projector top glow, and status dots remain visible.
         assertTrue(RenderOptimizationPolicy.shouldDrawBridgeSpan(std, false, true));
         assertFalse(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(std, 1.1f, false));
+        assertEquals(0f, RenderOptimizationPolicy.getBridgeArrowAlpha(std, 1.1f, 1f), 1e-5f);
         assertFalse(RenderOptimizationPolicy.shouldDrawBridgeArrows(std, 1.1f, true, false));
         assertFalse(RenderOptimizationPolicy.shouldDrawPowerLaserCaps(std, 1.1f, false));
         assertTrue(RenderOptimizationPolicy.shouldDrawProjectorOverlay(std, true, false));
+        assertEquals(0f, RenderOptimizationPolicy.getProjectorLineAlpha(std, 1.1f, 1f), 1e-5f);
         assertFalse(RenderOptimizationPolicy.shouldDrawProjectorLines(std, 1.1f, true, false));
         assertTrue(RenderOptimizationPolicy.shouldDrawBlockStatus(std, true, false));
 
-        // Aggressive mode triggers simplification earlier and hides heavy overlays under !lod2 or highDensity.
+        // Aggressive mode triggers simplification earlier and fades glow regions smoothly with lodAlpha2.
         assertTrue(RenderOptimizationPolicy.AGGRESSIVE_BRIDGE_ARROW_MIN_SCALE > RenderOptimizationPolicy.STANDARD_BRIDGE_ARROW_MIN_SCALE);
         assertTrue(RenderOptimizationPolicy.AGGRESSIVE_BRIDGE_DETAIL_MIN_SCALE > RenderOptimizationPolicy.STANDARD_BRIDGE_DETAIL_MIN_SCALE);
         assertTrue(RenderOptimizationPolicy.AGGRESSIVE_POWER_LASER_CAPS_MIN_SCALE > RenderOptimizationPolicy.STANDARD_POWER_LASER_CAPS_MIN_SCALE);
         assertTrue(RenderOptimizationPolicy.AGGRESSIVE_PROJECTOR_LINES_MIN_SCALE > RenderOptimizationPolicy.STANDARD_PROJECTOR_LINES_MIN_SCALE);
+        assertEquals(1f, RenderOptimizationPolicy.getGlowRegionAlpha(std, 0.3f), 1e-5f);
+        assertEquals(0.3f, RenderOptimizationPolicy.getGlowRegionAlpha(agg, 0.3f), 1e-5f);
 
-        // Close zoom & low density in Aggressive mode keeps full detail.
+        // Close zoom in Aggressive mode keeps full detail (and panning into highDensity no longer snaps glows/wires).
         assertTrue(RenderOptimizationPolicy.shouldDrawBridgeSpan(agg, true, false));
         assertTrue(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(agg, 2.5f, false));
-        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeArrows(agg, 2.5f, true, false));
+        assertEquals(1f, RenderOptimizationPolicy.getBridgeArrowAlpha(agg, 2.65f, 1f), 1e-5f);
         assertTrue(RenderOptimizationPolicy.shouldDrawPowerLaserCaps(agg, 2.5f, false));
         assertTrue(RenderOptimizationPolicy.shouldDrawProjectorOverlay(agg, true, false));
-        assertTrue(RenderOptimizationPolicy.shouldDrawProjectorLines(agg, 2.5f, true, false));
+        assertEquals(1f, RenderOptimizationPolicy.getProjectorLineAlpha(agg, 2.40f, 1f), 1e-5f);
         assertTrue(RenderOptimizationPolicy.shouldDrawBlockStatus(agg, true, false));
 
-        // Far zoom (!lod2) or high-density mega-base in Aggressive mode drops heavy overlays.
+        // Far zoom (!lod2) in Aggressive mode cleanly drops heavy overlays after they have faded out.
         assertFalse(RenderOptimizationPolicy.shouldDrawBridgeSpan(agg, false, false));
-        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeSpan(agg, true, true));
         assertFalse(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(agg, 2.0f, false));
-        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeArrows(agg, 2.0f, true, false));
+        assertEquals(0f, RenderOptimizationPolicy.getBridgeArrowAlpha(agg, 1.9f, 1f), 1e-5f);
         assertFalse(RenderOptimizationPolicy.shouldDrawPowerLaserCaps(agg, 2.0f, false));
-        assertFalse(RenderOptimizationPolicy.shouldDrawProjectorOverlay(agg, true, true));
-        assertFalse(RenderOptimizationPolicy.shouldDrawProjectorLines(agg, 2.5f, true, true));
-        assertFalse(RenderOptimizationPolicy.shouldDrawBlockStatus(agg, true, true));
+        assertFalse(RenderOptimizationPolicy.shouldDrawProjectorOverlay(agg, false, false));
+        assertEquals(0f, RenderOptimizationPolicy.getProjectorLineAlpha(agg, 1.7f, 1f), 1e-5f);
+        assertFalse(RenderOptimizationPolicy.shouldDrawBlockStatus(agg, false, false));
     }
 
     @Test

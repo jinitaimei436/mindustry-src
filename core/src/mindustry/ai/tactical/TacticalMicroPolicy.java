@@ -36,6 +36,8 @@ public final class TacticalMicroPolicy{
     /** Strategic building categories for role-differentiated focus fire. */
     public enum BuildingCategory{
         CONSTRUCTING_CORE,
+        /** Player defense turret/wall/shield currently under field reconstruction (v2 priority snipe). */
+        CONSTRUCTING_DEFENSE,
         POWER_HUB_OR_REACTOR,
         LAUNCH_PAD_OR_PORT,
         REPAIR_OR_SHIELD,
@@ -56,7 +58,7 @@ public final class TacticalMicroPolicy{
     }
 
     /**
-     * Scores a hostile player building for squad focus-fire selection.
+     * Scores a hostile player building for squad focus-fire selection (v1 API preserved).
      * AIR_RAIDER prioritizes power/launch infrastructure; land/artillery/infiltrators prioritize
      * repair/shield support blocks and active turrets before breaking through to the core.
      */
@@ -75,6 +77,7 @@ public final class TacticalMicroPolicy{
                 case CONSTRUCTING_CORE: base = 260f; break;
                 case POWER_HUB_OR_REACTOR: base = 225f; break;
                 case LAUNCH_PAD_OR_PORT: base = 205f; break;
+                case CONSTRUCTING_DEFENSE: base = 185f; break;
                 case CORE: base = 170f; break;
                 case REPAIR_OR_SHIELD: base = 145f; break;
                 case ACTIVE_TURRET: base = 120f + Math.min(60f, Math.max(0f, turretDps) * 0.20f); break;
@@ -86,6 +89,7 @@ public final class TacticalMicroPolicy{
             switch(category){
                 case CONSTRUCTING_CORE: base = 250f; break;
                 case REPAIR_OR_SHIELD: base = 230f; break;
+                case CONSTRUCTING_DEFENSE: base = 215f; break;
                 case ACTIVE_TURRET: base = 180f + Math.min(70f, Math.max(0f, turretDps) * 0.25f); break;
                 case CORE: base = 160f; break;
                 case POWER_HUB_OR_REACTOR: base = 140f; break;
@@ -99,6 +103,59 @@ public final class TacticalMicroPolicy{
         float finisherBonus = (1f - clamp01(healthRatio)) * 45f;
         float distPenalty = Math.max(0f, distanceWorld) * 0.18f;
         return base + finisherBonus - distPenalty;
+    }
+
+    /**
+     * v2 archetype- and doctrine-modulated building focus-fire priority.
+     * Makes DECAPITATE lock onto exposed cores/vital nodes, HARASS dismantle power/logistics,
+     * and all offensive archetypes aggressively deny field-reconstructed turrets/walls.
+     */
+    public static float scoreBuildingFocusPriorityV2(
+        SquadRole role,
+        TacticalArchetype archetype,
+        TacticalDoctrinePolicy.TheaterDoctrine doctrine,
+        BuildingCategory category,
+        float healthRatio,
+        float turretDps,
+        float distanceWorld,
+        boolean nearOpenBreach
+    ){
+        float score = scoreBuildingFocusPriority(role, category, healthRatio, turretDps, distanceWorld);
+        if(category == null) return score;
+
+        float coreBias = doctrine != null ? doctrine.coreRushBias : 1f;
+        float econBias = doctrine != null ? doctrine.economyFocusBias : 1f;
+        float archCore = archetype != null ? archetype.corePriorityMult : 1f;
+        float archEcon = archetype != null ? archetype.economyPriorityMult : 1f;
+
+        switch(category){
+            case CORE:
+                score += (coreBias * archCore - 1f) * 90f;
+                if(nearOpenBreach){
+                    score += 85f;
+                }
+                break;
+            case CONSTRUCTING_CORE:
+                score += (coreBias * archCore - 1f) * 55f + 20f;
+                break;
+            case CONSTRUCTING_DEFENSE:
+                // Deny player frontline rebuilding immediately before turrets come online
+                score += 35f;
+                break;
+            case POWER_HUB_OR_REACTOR:
+            case LAUNCH_PAD_OR_PORT:
+            case PRODUCTION:
+                score += (econBias * archEcon - 1f) * 75f;
+                break;
+            case REPAIR_OR_SHIELD:
+                if(archetype == TacticalArchetype.MAIN_PUSH || archetype == TacticalArchetype.SKIRMISH_KITE){
+                    score += 28f;
+                }
+                break;
+            default:
+                break;
+        }
+        return score;
     }
 
     /**
@@ -139,7 +196,7 @@ public final class TacticalMicroPolicy{
 
     /**
      * Determines whether a combat unit should advance, hold at ~88% optimal firing range,
-     * or kite backwards from an approaching enemy.
+     * or kite backwards from an approaching enemy (v1 API preserved).
      */
     public static KiteAction evaluateKiteAction(
         SquadState state,
@@ -178,6 +235,150 @@ public final class TacticalMicroPolicy{
             return KiteAction.KITE_BACK;
         }
         return KiteAction.HOLD;
+    }
+
+    /**
+     * v2 static-turret outrange poking evaluator: when this unit strictly outranges an active
+     * hostile turret that can hit our domain, stay strictly inside [turretRange + 12, effectiveRange * 0.94]
+     * and backpedal if momentum carried us inside the turret's firing circle.
+     */
+    public static KiteAction evaluateTurretOutrangeAction(
+        SquadState state,
+        TacticalArchetype archetype,
+        boolean isSuicide,
+        boolean isCircleBomber,
+        boolean isSupportEscort,
+        float unitEffectiveRange,
+        float targetTurretRange,
+        boolean turretCanHitOwnDomain,
+        float distanceToTarget
+    ){
+        if(isSuicide || isCircleBomber || isSupportEscort
+            || state == SquadState.RETREAT || state == SquadState.DEFEND_BASE){
+            return KiteAction.ADVANCE;
+        }
+        // Must genuinely outrange an active threatening turret by at least 2 tiles (16 world units)
+        if(!turretCanHitOwnDomain || targetTurretRange <= 1f || unitEffectiveRange <= targetTurretRange + 16f){
+            return distanceToTarget > unitEffectiveRange * 0.92f ? KiteAction.ADVANCE : KiteAction.HOLD;
+        }
+        // Decapitation squads rushing a core shouldn't back away from minor peripheral turrets
+        if(archetype == TacticalArchetype.DECAPITATE && targetTurretRange < 120f){
+            return distanceToTarget > unitEffectiveRange * 0.90f ? KiteAction.ADVANCE : KiteAction.HOLD;
+        }
+
+        float safeFloor = targetTurretRange + 10f;
+        float pokeCeiling = unitEffectiveRange * 0.96f;
+        if(safeFloor + 4f < pokeCeiling){
+            if(distanceToTarget < safeFloor){
+                return KiteAction.KITE_BACK;
+            }
+            if(distanceToTarget > pokeCeiling){
+                return KiteAction.ADVANCE;
+            }
+            return KiteAction.HOLD;
+        }
+        return distanceToTarget > unitEffectiveRange * 0.92f ? KiteAction.ADVANCE : KiteAction.HOLD;
+    }
+
+    /**
+     * v2 single-unit T3-T5 wounded-rotation hysteresis state machine (zero jitter).
+     * High-tier combatants drop behind healthy squadmates / repair bubbles when HP falls below
+     * the doctrine threshold (e.g. 32%) and only return to the frontline once healed past +30% hysteresis.
+     */
+    public static boolean evaluateWoundedRotation(
+        boolean currentlyRotating,
+        int unitTier,
+        boolean isSuicide,
+        boolean isSupportEscort,
+        boolean inCoreFinisherOrRetreat,
+        float healthRatio,
+        float doctrineEnterHpRatio,
+        int healthyCombatPeersInSquad,
+        float currentSquadRotatingRatio
+    ){
+        if(unitTier < 3 || isSuicide || isSupportEscort || inCoreFinisherOrRetreat){
+            return false;
+        }
+        if(healthyCombatPeersInSquad <= 0){
+            // Last standing combatant must keep fighting rather than kiting endlessly alone
+            return false;
+        }
+
+        float enterRatio = Math.max(0.14f, Math.min(0.45f, doctrineEnterHpRatio));
+        float exitRatio = Math.min(0.76f, enterRatio + 0.30f);
+
+        if(currentlyRotating){
+            return healthRatio < exitRatio;
+        }
+        // Cap simultaneous rotating members at 40% so the squad frontline never collapses
+        if(currentSquadRotatingRatio >= 0.40f){
+            return false;
+        }
+        return healthRatio <= enterRatio;
+    }
+
+    /**
+     * Computes a safe back-fire position for a healer/shielder behind its protected ally
+     * relative to the hostile threat direction, staying within effective heal/shield coverage.
+     */
+    public static void computeSupportSafePosition(
+        float allyX,
+        float allyY,
+        float threatX,
+        float threatY,
+        float desiredBackOffset,
+        float[] outXY
+    ){
+        if(outXY == null || outXY.length < 2) return;
+        float dx = allyX - threatX;
+        float dy = allyY - threatY;
+        float distSq = dx * dx + dy * dy;
+        float offset = Math.max(16f, desiredBackOffset);
+        if(distSq < 1f){
+            outXY[0] = allyX;
+            outXY[1] = allyY;
+            return;
+        }
+        float inv = 1f / (float)Math.sqrt(distSq);
+        outXY[0] = allyX + dx * inv * offset;
+        outXY[1] = allyY + dy * inv * offset;
+    }
+
+    /**
+     * Computes role/range-layered standoff ratio inside a mixed squad so tanks step forward,
+     * mid-range units hold center, and long-range artillery/snipers stay cleanly at the rear.
+     */
+    public static float computeFormationLayerStandoffRatio(
+        TacticalArchetype archetype,
+        float effectiveRange,
+        boolean isSupportEscort
+    ){
+        if(isSupportEscort) return 0.94f;
+        if(effectiveRange < KITING_MIN_EFFECTIVE_RANGE) return 0.65f;
+        if(archetype == TacticalArchetype.SKIRMISH_KITE || effectiveRange >= 210f){
+            return 0.93f;
+        }
+        if(archetype == TacticalArchetype.MAIN_PUSH && effectiveRange < 165f){
+            return 0.78f;
+        }
+        return KITING_OPTIMAL_RANGE_RATIO;
+    }
+
+    /**
+     * Deterministic wing-flank angle offset (in degrees) when pinching a retreating player mobile unit:
+     * prevents single-file chasing while guaranteeing zero left/right jitter.
+     */
+    public static float computeAntiKiteFlankAngleDeg(
+        int unitId,
+        boolean targetIsRetreatingMobileUnit,
+        float distanceToTarget,
+        float effectiveRange
+    ){
+        if(!targetIsRetreatingMobileUnit) return 0f;
+        if(distanceToTarget <= effectiveRange * 0.78f || distanceToTarget > effectiveRange * 2.2f){
+            return 0f;
+        }
+        return (unitId & 1) == 0 ? 24f : -24f;
     }
 
     /** Computes desired center-to-center spacing between two same-squad units. */
@@ -226,7 +427,7 @@ public final class TacticalMicroPolicy{
 
     /**
      * Computes elastic synchronized march speed so fast frontliners stay aligned with slower
-     * heavy units during coordinated pushes, while moving at full urgency during defense/retreat.
+     * heavy units during coordinated pushes, while moving at full urgency during defense/retreat/intercept.
      */
     public static float computeSynchronizedMoveSpeed(
         float unitBaseSpeed,
@@ -239,7 +440,8 @@ public final class TacticalMicroPolicy{
         if(squadSyncSpeed <= 0.05f){
             return safeBase;
         }
-        if(state == SquadState.DEFEND_BASE || state == SquadState.RETREAT || state == SquadState.HUNT_SURVIVORS){
+        if(state == SquadState.DEFEND_BASE || state == SquadState.RETREAT
+            || state == SquadState.HUNT_SURVIVORS || state == SquadState.INTERCEPT){
             return safeBase;
         }
 

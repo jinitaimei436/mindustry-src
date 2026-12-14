@@ -57,7 +57,7 @@ public class PayloadAmmoTurret extends Turret{
 
     @Override
     public void init(){
-        consume(new ConsumePayloadFilter(i -> ammoTypes.containsKey(i)){
+        ammoConsumer = consume(new ConsumePayloadFilter(i -> ammoTypes.containsKey(i)){
             @Override
             public void build(Building build, Table table){
                 MultiReqImage image = new MultiReqImage();
@@ -106,6 +106,11 @@ public class PayloadAmmoTurret extends Turret{
         @Override
         public boolean acceptPayload(Building source, Payload payload){
             return payloads.total() < maxAmmo && ammoTypes.containsKey(payload.content());
+        }
+
+        @Override
+        protected float computeIdleAmmoEfficiency(){
+            return payloads.any() ? 1f : 0f;
         }
 
         @Override

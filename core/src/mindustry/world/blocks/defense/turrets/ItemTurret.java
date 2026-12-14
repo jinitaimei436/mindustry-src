@@ -69,7 +69,7 @@ public class ItemTurret extends Turret{
 
     @Override
     public void init(){
-        consume(new ConsumeItemFilter(i -> ammoTypes.containsKey(i)){
+        ammoConsumer = consume(new ConsumeItemFilter(i -> ammoTypes.containsKey(i)){
             @Override
             public void build(Building build, Table table){
                 MultiReqImage image = new MultiReqImage();
@@ -100,6 +100,11 @@ public class ItemTurret extends Turret{
     }
 
     public class ItemTurretBuild extends TurretBuild{
+
+        @Override
+        protected float computeIdleAmmoEfficiency(){
+            return ammo.size > 0 && (ammo.peek().amount >= ammoPerShot || cheating()) ? 1f : 0f;
+        }
 
         @Override
         public void onProximityAdded(){

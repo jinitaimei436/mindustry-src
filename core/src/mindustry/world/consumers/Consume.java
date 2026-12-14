@@ -14,8 +14,10 @@ public abstract class Consume{
     public boolean booster;
     /** If false, this consumer will still be checked, but it will need to updated manually. */
     public boolean update = true;
+    /** Shared identity multiplier used when no custom cost multiplier is installed. */
+    public static final Floatf<Building> defaultMultiplier = b -> 1f;
     /** Multiplier for costs. Does not work for power consumers. */
-    public Floatf<Building> multiplier = b -> 1f;
+    public Floatf<Building> multiplier = defaultMultiplier;
 
     /**
      * Apply extra filters to a block.

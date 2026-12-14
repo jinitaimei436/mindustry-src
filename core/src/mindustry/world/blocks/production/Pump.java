@@ -5,6 +5,8 @@ import arc.graphics.*;
 import arc.graphics.g2d.*;
 import arc.math.*;
 import arc.util.*;
+import arc.util.io.*;
+import mindustry.core.*;
 import mindustry.game.*;
 import mindustry.logic.*;
 import mindustry.type.*;
@@ -112,6 +114,8 @@ public class Pump extends LiquidBlock{
         public float consTimer;
         public float amount = 0f;
         public @Nullable Liquid liquidDrop = null;
+        protected transient int pumpBackoff;
+        protected transient float lastBackoffPowerStatus = -1f;
 
         @Override
         public void draw(){
@@ -127,6 +131,8 @@ public class Pump extends LiquidBlock{
         @Override
         public void pickedUp(){
             amount = 0f;
+            pumpBackoff = 0;
+            lastBackoffPowerStatus = -1f;
         }
 
         @Override
@@ -139,6 +145,7 @@ public class Pump extends LiquidBlock{
         @Override
         public void onProximityUpdate(){
             super.onProximityUpdate();
+            pumpBackoff = 0;
 
             amount = 0f;
             liquidDrop = null;
@@ -154,6 +161,35 @@ public class Pump extends LiquidBlock{
         @Override
         public boolean shouldConsume(){
             return liquidDrop != null && liquids.get(liquidDrop) < liquidCapacity - 0.01f && enabled;
+        }
+
+        @Override
+        public boolean tryFastBackoffTick(){
+            if(pumpBackoff <= 0) return false;
+            boolean consumersStable = !block.hasConsumers
+                || block.nonOptionalConsumers.length == 0
+                || (block.nonOptionalConsumers.length == 1
+                    && block.nonOptionalConsumers[0] == block.consPower
+                    && power != null
+                    && power.status == lastBackoffPowerStatus);
+            if(getClass() == PumpBuild.class
+                && LogicOptimizer.isEnabled()
+                && enabled
+                && !cheating()
+                && !hasItems
+                && block.updateConsumers.length == 0
+                && consumersStable
+                && liquidDrop != null
+                && liquids.get(liquidDrop) >= liquidCapacity - 0.001f
+                && warmup <= 0.0001f
+                && efficiency == 0f
+                && optionalEfficiency == 0f){
+                pumpBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
+            }
+            pumpBackoff = 0;
+            return false;
         }
 
         @Override
@@ -176,8 +212,31 @@ public class Pump extends LiquidBlock{
             totalProgress += warmup * Time.delta;
 
             if(liquidDrop != null){
+                float beforeAmt = liquids.get(liquidDrop);
                 dumpLiquid(liquidDrop);
+                float afterAmt = liquids.get(liquidDrop);
+                if(getClass() == PumpBuild.class
+                    && !hasItems
+                    && block.updateConsumers.length == 0
+                    && efficiency == 0f
+                    && optionalEfficiency == 0f
+                    && warmup <= 0.0001f
+                    && afterAmt >= liquidCapacity - 0.001f
+                    && beforeAmt - afterAmt <= 0.0001f){
+                    int backoff = LogicOptimizer.getBlockedPumpBackoffFrames();
+                    if(backoff > 0){
+                        pumpBackoff = backoff;
+                        lastBackoffPowerStatus = power != null ? power.status : 1f;
+                    }
+                }
             }
+        }
+
+        @Override
+        public void read(Reads read, byte revision){
+            super.read(read, revision);
+            pumpBackoff = 0;
+            lastBackoffPowerStatus = -1f;
         }
 
         @Override

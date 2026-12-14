@@ -371,8 +371,28 @@ public final class LogicOptimizer{
         return LogicOptimizationPolicy.getIdleBridgeBackoffFrames(getMode());
     }
 
+    public static int getEmptyBridgeBackoffFrames(){
+        return LogicOptimizationPolicy.getEmptyBridgeBackoffFrames(getMode());
+    }
+
     public static int getIdleMendBackoffFrames(){
         return LogicOptimizationPolicy.getIdleMendBackoffFrames(getMode());
+    }
+
+    public static int getJammedJunctionBackoffFrames(){
+        return LogicOptimizationPolicy.getJammedJunctionBackoffFrames(getMode());
+    }
+
+    public static int getBlockedPumpBackoffFrames(){
+        return LogicOptimizationPolicy.getBlockedPumpBackoffFrames(getMode());
+    }
+
+    public static int getBlockedLandingPadBackoffFrames(){
+        return LogicOptimizationPolicy.getBlockedLandingPadBackoffFrames(getMode());
+    }
+
+    public static int getSteadyProjectorBackoffFrames(){
+        return LogicOptimizationPolicy.getSteadyProjectorBackoffFrames(getMode());
     }
 
     public static int getIdleTurretBackoffFrames(){

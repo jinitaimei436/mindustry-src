@@ -32,6 +32,11 @@ public class LiquidBridge extends ItemBridge{
         }
 
         @Override
+        protected boolean isBridgeEmptyForBackoff(int afterItems, float afterLiquid){
+            return liquids == null || !liquids.any() || afterLiquid <= 0.0001f;
+        }
+
+        @Override
         protected boolean canEnterBridgeBackoff(int beforeItems, int afterItems, float beforeLiquid, float afterLiquid){
             if(!isBridgeSteadyForBackoff()) return false;
             if(liquids == null || !liquids.any() || afterLiquid <= 0.0001f) return true;

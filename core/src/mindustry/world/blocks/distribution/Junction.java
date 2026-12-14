@@ -2,6 +2,7 @@ package mindustry.world.blocks.distribution;
 
 import arc.util.*;
 import arc.util.io.*;
+import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.world.*;
@@ -44,6 +45,7 @@ public class Junction extends Block{
 
     public class JunctionBuild extends Building{
         public DirectionalItemBuffer buffer = new DirectionalItemBuffer(capacity);
+        private transient int jammedBackoff;
 
         @Override
         public int acceptStack(Item item, int amount, Teamc source){
@@ -51,9 +53,36 @@ public class Junction extends Block{
         }
 
         @Override
+        public void onProximityUpdate(){
+            super.onProximityUpdate();
+            jammedBackoff = 0;
+            noSleep();
+        }
+
+        @Override
+        public boolean tryFastBackoffTick(){
+            if(jammedBackoff <= 0) return false;
+            if(LogicOptimizer.isEnabled() && enabled && !cheating() && !block.hasConsumers && efficiency == 1f){
+                jammedBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
+            }
+            jammedBackoff = 0;
+            return false;
+        }
+
+        @Override
         public void updateTile(){
             int[] idxs = buffer.indexes;
-            if(idxs[0] <= 0 && idxs[1] <= 0 && idxs[2] <= 0 && idxs[3] <= 0) return;
+            if(idxs[0] <= 0 && idxs[1] <= 0 && idxs[2] <= 0 && idxs[3] <= 0){
+                if(LogicOptimizer.isEnabled() && Math.abs(timeScale - 1f) <= 0.000001f && timeScaleDuration <= 0f){
+                    sleep();
+                }
+                return;
+            }
+
+            boolean movedAny = false;
+            boolean anyInTransit = false;
 
             for(int i = 0; i < 4; i++){
                 if(buffer.indexes[i] > 0){
@@ -74,13 +103,25 @@ public class Junction extends Block{
                         dest.handleItem(this, item);
                         System.arraycopy(buffer.buffers[i], 1, buffer.buffers[i], 0, buffer.indexes[i] - 1);
                         buffer.indexes[i] --;
+                        movedAny = true;
+                    }else{
+                        anyInTransit = true;
                     }
+                }
+            }
+
+            if(!movedAny && !anyInTransit){
+                int backoff = LogicOptimizer.getJammedJunctionBackoffFrames();
+                if(backoff > 0){
+                    jammedBackoff = backoff;
                 }
             }
         }
 
         @Override
         public void handleItem(Building source, Item item){
+            jammedBackoff = 0;
+            noSleep();
             int relative = source.relativeTo(tile);
             buffer.accept(relative, item);
         }
@@ -109,6 +150,8 @@ public class Junction extends Block{
         public void read(Reads read, byte revision){
             super.read(read, revision);
             buffer.read(read, revision == 0);
+            jammedBackoff = 0;
+            noSleep();
         }
     }
 }

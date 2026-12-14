@@ -1054,6 +1054,11 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
         return dumpAccumulate(null);
     }
 
+    /** @return whether the next {@link #dumpAccumulate(Item)} call on this tick will attempt at least one dump. */
+    public boolean canDumpAccumulateThisTick(){
+        return dumpAccum + delta() >= 1f;
+    }
+
     /** Dumps any item with an accumulator. May dump multiple times per frame. Use with care. */
     public boolean dumpAccumulate(Item item){
         boolean res = false;
@@ -1868,6 +1873,9 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
             LogicOptimizer.markBuildingTeamChanged(self());
             pathfinder.updateTile(tile);
             updateProximity();
+            if(block.drawCached){
+                recache();
+            }
         }
 
         checkAllowUpdate();
@@ -2058,6 +2066,17 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
 
     public void updatePayload(@Nullable Unit unitHolder, @Nullable Building buildingHolder){
         update();
+    }
+
+    /**
+     * Optional pre-consumption deterministic fast-path for steady-state / backoff buildings.
+     * Subclasses may return {@code true} ONLY when skipping {@link #updateConsumption()} and
+     * {@link #updateTile()} leaves all consumption outputs ({@code efficiency},
+     * {@code optionalEfficiency}, {@code potentialEfficiency}, {@code shouldConsumePower})
+     * and side effects provably identical to running the full update.
+     */
+    public boolean tryFastBackoffTick(){
+        return false;
     }
 
     public void updateTile(){
@@ -2326,6 +2345,10 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
             }
         }else if(timeScale != 1f){
             timeScale = 1f;
+        }
+
+        if(tryFastBackoffTick()){
+            return;
         }
 
         updateConsumption();

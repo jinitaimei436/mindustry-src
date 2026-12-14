@@ -422,8 +422,26 @@ public final class TacticalAIControllerHub{
             if(!isActiveForGame() || e == null || e.unit == null) return;
             Unit dead = e.unit;
             Team team = dead.team;
-            if(team == null || team == state.rules.defaultTeam || team == Team.derelict || !team.isAI()) return;
+            if(team == null || team == Team.derelict) return;
             if(dead.controller() instanceof MissileAI) return;
+
+            // Hostile (player) unit destroyed: refresh active breakthrough kill momentum for nearby AI squads
+            if(team == state.rules.defaultTeam || !team.isAI()){
+                for(int i = 0; i < createdContexts.size; i++){
+                    TeamTacticalContext ctx = createdContexts.get(i);
+                    if(ctx != null && ctx.team != team){
+                        ctx.commander.notifyHostileDestroyedNear(dead.x, dead.y, 3.5f);
+                    }
+                }
+                return;
+            }
+
+            if(dead.controller() instanceof TacticalUnitAI){
+                TacticalUnitAI deadAi = (TacticalUnitAI)dead.controller();
+                if(deadAi.squad != null){
+                    deadAi.squad.recordMemberDamaged();
+                }
+            }
 
             TeamTacticalContext ctx = getOrCreateContext(team);
             if(ctx == null || ctx.grid.getCellCount() <= 0) return;
@@ -432,6 +450,55 @@ public final class TacticalAIControllerHub{
             float penalty = Math.max(12f, Math.min(250f, dead.maxHealth * 0.08f));
             ctx.grid.recordCasualty(dead.x, dead.y, penalty);
             ctx.commander.recordUnitDeathForensics(dead);
+        });
+        Events.on(BlockDestroyEvent.class, e -> {
+            if(!isActiveForGame() || e == null || e.tile == null || e.tile.build == null) return;
+            if(createdContexts.size == 0) return;
+            Building b = e.tile.build;
+            Team bTeam = b.team;
+            if(bTeam == null || bTeam == Team.derelict || bTeam.isAI()) return;
+
+            Block blk = b.block;
+            boolean groundBreach = false;
+            boolean airBreach = false;
+            float threatDrop = 0f;
+
+            if(b instanceof Turret.TurretBuild && blk instanceof Turret){
+                Turret.TurretBuild tb = (Turret.TurretBuild)b;
+                Turret turret = (Turret)blk;
+                groundBreach = turret.targetGround;
+                airBreach = turret.targetAir;
+                threatDrop = Math.max(45f, tb.estimateDps());
+            }else if(b instanceof TractorBeamTurret.TractorBeamBuild && blk instanceof TractorBeamTurret){
+                TractorBeamTurret tbt = (TractorBeamTurret)blk;
+                groundBreach = tbt.targetGround;
+                airBreach = tbt.targetAir;
+                threatDrop = Math.max(30f, tbt.damage * 60f);
+            }else if(blk instanceof Wall && (b.maxHealth() >= 350f || blk.size >= 2)){
+                groundBreach = true;
+                threatDrop = Math.min(80f, Math.max(25f, b.maxHealth() / 60f));
+            }else if(blk instanceof ForceProjector || blk instanceof MendProjector
+                || blk instanceof RegenProjector || blk instanceof OverdriveProjector
+                || blk instanceof RepairTurret || blk instanceof RepairTower){
+                groundBreach = true;
+                airBreach = true;
+                threatDrop = 55f;
+            }
+
+            boolean isDefenseBreach = (groundBreach || airBreach) && threatDrop > 0f;
+            if(isDefenseBreach){
+                awaitAsyncIfInFlight();
+            }
+
+            float momentumSec = isDefenseBreach ? 4.5f : 2.8f;
+            for(int i = 0; i < createdContexts.size; i++){
+                TeamTacticalContext ctx = createdContexts.get(i);
+                if(ctx == null || ctx.team == bTeam) continue;
+                if(isDefenseBreach && ctx.grid.getCellCount() > 0){
+                    ctx.grid.recordHotBreach(b.x, b.y, groundBreach, airBreach, threatDrop);
+                }
+                ctx.commander.notifyHostileDestroyedNear(b.x, b.y, momentumSec);
+            }
         });
         Events.on(TileChangeEvent.class, e -> {
             if(e == null || e.tile == null || createdContexts.size == 0) return;

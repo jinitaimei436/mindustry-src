@@ -71,11 +71,131 @@ public class TacticalFieldGrid{
     /** Per-cell bitmask tracking recent placement (bit 1) vs break (bit 2) to detect true oscillation. */
     private byte[] buildChurnFlags = new byte[0];
 
+    /** Maximum tracked hot defense breaches shared across theater squads (zero-GC fixed table). */
+    public static final int MAX_HOT_BREACHES = 4;
+    /** Default lifetime (seconds) of a newly detected defense breach before fading. */
+    public static final float HOT_BREACH_DURATION_SEC = 18f;
+    /** Bitmask flags for HotBreach domains. */
+    public static final int BREACH_GROUND = 1 << 0;
+    public static final int BREACH_AIR = 1 << 1;
+
+    /** Maximum tracked outgoing player strike clusters (zero-GC fixed table). */
+    public static final int MAX_THRUST_CLUSTERS = 4;
+    /** Required sustained duration (seconds) before an outgoing player cluster is confirmed for interception/early recall. */
+    public static final float THRUST_CONFIRM_DELAY_SEC = 2.0f;
+    /** Spatial clustering radius (world units) for grouping nearby outgoing player units. */
+    private static final float THRUST_MERGE_RADIUS = 192f;
+    /** Spatial merge radius (world units) for nearby hot breaches. */
+    private static final float BREACH_MERGE_RADIUS = 112f;
+
+    /** Fixed-slot live record of a freshly torn defense gap shared across friendly squads. */
+    public static final class HotBreach{
+        public boolean active = false;
+        public float worldX = 0f;
+        public float worldY = 0f;
+        public int domainMask = 0;
+        public float threatDrop = 0f;
+        public float remainingSec = 0f;
+
+        public void clear(){
+            active = false;
+            worldX = 0f;
+            worldY = 0f;
+            domainMask = 0;
+            threatDrop = 0f;
+            remainingSec = 0f;
+        }
+
+        public boolean matchesDomain(TacticalDomain domain){
+            if(!active || domain == null) return false;
+            return domain.usesAirThreat
+                ? (domainMask & BREACH_AIR) != 0
+                : (domainMask & BREACH_GROUND) != 0;
+        }
+    }
+
+    /** Fixed-slot tracker for an outgoing player strike group with 2.0s confirmation latency. */
+    public static final class HostileThrustCluster{
+        public boolean active = false;
+        public float centroidX = 0f;
+        public float centroidY = 0f;
+        public float predTargetX = 0f;
+        public float predTargetY = 0f;
+        public float totalDps = 0f;
+        public float airDps = 0f;
+        public float groundDps = 0f;
+        public int unitCount = 0;
+        /** Accumulated seconds this outgoing cluster has persisted (>= 2.0s => confirmed). */
+        public float confirmedSec = 0f;
+        /** Predicted threatened AI core index (-1 if none). */
+        public int predictedOwnCoreIdx = -1;
+        /** Grace timer before dropping a momentarily unobserved cluster. */
+        float missedSec = 0f;
+
+        public void clear(){
+            active = false;
+            centroidX = 0f;
+            centroidY = 0f;
+            predTargetX = 0f;
+            predTargetY = 0f;
+            totalDps = 0f;
+            airDps = 0f;
+            groundDps = 0f;
+            unitCount = 0;
+            confirmedSec = 0f;
+            predictedOwnCoreIdx = -1;
+            missedSec = 0f;
+        }
+
+        public boolean isConfirmed(){
+            return active && confirmedSec >= THRUST_CONFIRM_DELAY_SEC && totalDps >= 18f;
+        }
+
+        public boolean isAirDominant(){
+            return airDps > groundDps * 1.15f;
+        }
+    }
+
+    private static final class ThrustScratch{
+        boolean used = false;
+        float sumX, sumY;
+        float sumTargetX, sumTargetY;
+        float totalDps, airDps, groundDps;
+        int count;
+
+        void reset(){
+            used = false;
+            sumX = 0f;
+            sumY = 0f;
+            sumTargetX = 0f;
+            sumTargetY = 0f;
+            totalDps = 0f;
+            airDps = 0f;
+            groundDps = 0f;
+            count = 0;
+        }
+    }
+
+    private final HotBreach[] hotBreaches = new HotBreach[MAX_HOT_BREACHES];
+    private final HostileThrustCluster[] thrustClusters = new HostileThrustCluster[MAX_THRUST_CLUSTERS];
+    private final ThrustScratch[] thrustScratch = new ThrustScratch[MAX_THRUST_CLUSTERS];
+
+    public TacticalFieldGrid(){
+        for(int i = 0; i < MAX_HOT_BREACHES; i++){
+            hotBreaches[i] = new HotBreach();
+        }
+        for(int i = 0; i < MAX_THRUST_CLUSTERS; i++){
+            thrustClusters[i] = new HostileThrustCluster();
+            thrustScratch[i] = new ThrustScratch();
+        }
+    }
+
     private int revision = 0;
     private boolean hasCommittedSnapshot = false;
     private boolean hasAnyCasualty = false;
     private boolean hasAnyFriendlyDamage = false;
     private boolean hasAnyBuildChurn = false;
+    private int activeHotBreachCount = 0;
 
     /**
      * Ensures all buffers match the given map tile dimensions.
@@ -151,11 +271,19 @@ public class TacticalFieldGrid{
         Arrays.fill(friendlyDamageHeat, 0, cellCount, 0f);
         Arrays.fill(buildChurnHeat, 0, cellCount, 0f);
         Arrays.fill(buildChurnFlags, 0, cellCount, (byte)0);
+        for(int i = 0; i < MAX_HOT_BREACHES; i++){
+            hotBreaches[i].clear();
+        }
+        for(int i = 0; i < MAX_THRUST_CLUSTERS; i++){
+            thrustClusters[i].clear();
+            thrustScratch[i].reset();
+        }
         revision = 0;
         hasCommittedSnapshot = false;
         hasAnyCasualty = false;
         hasAnyFriendlyDamage = false;
         hasAnyBuildChurn = false;
+        activeHotBreachCount = 0;
     }
 
     /** Prepares the back buffer for a fresh full time-sliced world scan. */
@@ -1045,9 +1173,10 @@ public class TacticalFieldGrid{
         float uy = dy / totalDist;
         float maxSearchDist = Math.min(totalDist - 32f, Math.max(minStandoffWorld + 64f, 480f));
 
-        float bestX = targetX + ux * minStandoffWorld;
-        float bestY = targetY + uy * minStandoffWorld;
+        float bestX = approachFromX;
+        float bestY = approachFromY;
         float bestThreat = Float.MAX_VALUE;
+        boolean foundPassable = false;
 
         for(float d = minStandoffWorld; d <= maxSearchDist; d += CELL_WORLD_SIZE){
             float wx = targetX + ux * d;
@@ -1067,10 +1196,580 @@ public class TacticalFieldGrid{
                 bestThreat = threat;
                 bestX = cellToWorldX(cx);
                 bestY = cellToWorldY(cy);
+                foundPassable = true;
             }
         }
 
+        if(!foundPassable){
+            outWorldXY[0] = approachFromX;
+            outWorldXY[1] = approachFromY;
+            return;
+        }
         outWorldXY[0] = bestX;
         outWorldXY[1] = bestY;
+    }
+
+    /**
+     * Finds the nearest coarse cell passable by {@code domain} (and free of hostile walls for non-flying domains)
+     * within {@code maxCellRadius} cells of {@code (worldX, worldY)}. Writes result into {@code outCellXY[0..1]}.
+     * Used to keep NAVAL/GROUND rally, retreat, and defense anchors strictly on valid terrain/water.
+     */
+    public boolean findNearestPassableCell(
+        TacticalDomain domain,
+        float worldX,
+        float worldY,
+        int maxCellRadius,
+        int[] outCellXY
+    ){
+        if(cellCount <= 0 || domain == null || outCellXY == null || outCellXY.length < 2) return false;
+        int centerX = worldToCellX(worldX);
+        int centerY = worldToCellY(worldY);
+        if(canPass(domain, centerX, centerY) && (domain.usesAirThreat || !hasHostileWall(centerX, centerY))){
+            outCellXY[0] = centerX;
+            outCellXY[1] = centerY;
+            return true;
+        }
+
+        int maxR = Math.max(1, Math.min(maxCellRadius, Math.max(gridWidth, gridHeight)));
+        float[] threatArr = domain.usesAirThreat ? frontAirThreat : frontGroundThreat;
+        for(int r = 1; r <= maxR; r++){
+            int bestX = -1;
+            int bestY = -1;
+            float bestCost = Float.MAX_VALUE;
+
+            int minX = Math.max(0, centerX - r);
+            int maxX = Math.min(gridWidth - 1, centerX + r);
+            int minY = Math.max(0, centerY - r);
+            int maxY = Math.min(gridHeight - 1, centerY + r);
+
+            for(int cy = minY; cy <= maxY; cy++){
+                boolean onYBorder = (cy == centerY - r || cy == centerY + r);
+                int rowBase = cy * gridWidth;
+                for(int cx = minX; cx <= maxX; cx++){
+                    if(!onYBorder && cx != centerX - r && cx != centerX + r) continue;
+                    int i = rowBase + cx;
+                    if((frontCellFlags[i] & domain.passMask) == 0) continue;
+                    if(!domain.usesAirThreat && frontBreachCost[i] > 0.01f) continue;
+
+                    int ddx = cx - centerX;
+                    int ddy = cy - centerY;
+                    float cost = (ddx * ddx + ddy * ddy) * 8f + threatArr[i] * 0.05f - frontFriendlyDefense[i] * 0.02f;
+                    if(cost < bestCost){
+                        bestCost = cost;
+                        bestX = cx;
+                        bestY = cy;
+                    }
+                }
+            }
+
+            if(bestX >= 0){
+                outCellXY[0] = bestX;
+                outCellXY[1] = bestY;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Pure-Java 4-connected bitmask validator for a coarse {@code width x height} (up to 4x4) terrain cell.
+     * Bit {@code (y * width + x)} is 1 when sub-tile {@code (x, y)} is passable for the domain.
+     *
+     * Rejects:
+     * - Cells with fewer than {@code minOpenTiles} passable sub-tiles.
+     * - Diagonal wall splits where opposite edges are disconnected and open tiles are divided across both sides.
+     * - Narrow 1-tile cracks when {@code requireWideBlock} is true (requires at least one open 2x2 sub-block,
+     *   preventing large naval hulls from entering unnavigable 1-tile coastal slits).
+     */
+    public static boolean isCoarseCellTraversable(
+        int bitmask,
+        int width,
+        int height,
+        int minOpenTiles,
+        boolean requireWideBlock
+    ){
+        if(width <= 0 || height <= 0 || width > CELL_TILES || height > CELL_TILES) return false;
+        int totalTiles = width * height;
+        int fullMask = (1 << totalTiles) - 1;
+        int mask = bitmask & fullMask;
+        int openCount = Integer.bitCount(mask);
+        if(openCount < Math.max(1, minOpenTiles)) return false;
+
+        if(requireWideBlock && width >= 2 && height >= 2){
+            boolean has2x2 = false;
+            for(int y = 0; y < height - 1 && !has2x2; y++){
+                int row0 = y * width;
+                int row1 = row0 + width;
+                for(int x = 0; x < width - 1; x++){
+                    int block = (1 << (row0 + x))
+                        | (1 << (row0 + x + 1))
+                        | (1 << (row1 + x))
+                        | (1 << (row1 + x + 1));
+                    if((mask & block) == block){
+                        has2x2 = true;
+                        break;
+                    }
+                }
+            }
+            if(!has2x2) return false;
+        }
+
+        if(width == 1 || height == 1){
+            return openCount == totalTiles;
+        }
+
+        int leftEdge = 0;
+        int rightEdge = 0;
+        int notLeftCol = 0;
+        int notRightCol = 0;
+        for(int y = 0; y < height; y++){
+            int rowBase = y * width;
+            leftEdge |= 1 << rowBase;
+            rightEdge |= 1 << (rowBase + width - 1);
+            for(int x = 0; x < width; x++){
+                int bit = 1 << (rowBase + x);
+                if(x > 0) notLeftCol |= bit;
+                if(x < width - 1) notRightCol |= bit;
+            }
+        }
+        int bottomEdge = (1 << width) - 1;
+        int topEdge = bottomEdge << ((height - 1) * width);
+
+        // Straight/curved passage across opposite edges (West<->East or South<->North)
+        if(canFloodConnect(mask, width, notLeftCol, notRightCol, leftEdge, rightEdge)) return true;
+        if(canFloodConnect(mask, width, notLeftCol, notRightCol, bottomEdge, topEdge)) return true;
+
+        // Genuine inner 90-degree cliff corner: a single large (>=7 tiles on 4x4) connected component
+        // touching two adjacent edges, with at most 1 stray open tile isolated on the blocked side
+        int cornerMin = totalTiles == 16 ? Math.max(minOpenTiles, 7) : Math.max(minOpenTiles, (totalTiles * 7 + 15) / 16);
+        int remaining = mask;
+        while(remaining != 0){
+            int seed = remaining & -remaining;
+            int comp = floodComponent(mask, width, notLeftCol, notRightCol, seed);
+            remaining &= ~comp;
+            int compSize = Integer.bitCount(comp);
+            if(compSize >= cornerMin && (openCount - compSize) <= 1){
+                int edgesTouched = 0;
+                if((comp & leftEdge) != 0) edgesTouched++;
+                if((comp & rightEdge) != 0) edgesTouched++;
+                if((comp & bottomEdge) != 0) edgesTouched++;
+                if((comp & topEdge) != 0) edgesTouched++;
+                if(edgesTouched >= 2) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean canFloodConnect(
+        int mask,
+        int width,
+        int notLeftCol,
+        int notRightCol,
+        int startEdge,
+        int goalEdge
+    ){
+        int start = mask & startEdge;
+        if(start == 0 || (mask & goalEdge) == 0) return false;
+        int reached = floodComponent(mask, width, notLeftCol, notRightCol, start);
+        return (reached & goalEdge) != 0;
+    }
+
+    private static int floodComponent(
+        int mask,
+        int width,
+        int notLeftCol,
+        int notRightCol,
+        int seedMask
+    ){
+        int visited = mask & seedMask;
+        while(true){
+            int expand = ((visited & notRightCol) << 1)
+                | ((visited & notLeftCol) >>> 1)
+                | (visited << width)
+                | (visited >>> width);
+            int next = visited | (expand & mask);
+            if(next == visited) return visited;
+            visited = next;
+        }
+    }
+
+    // ==================== V2 CORRIDOR THREAT, HOT BREACHES & OUTGOING THRUST CLUSTERS ====================
+
+    /**
+     * Samples average domain threat along the straight line corridor from {@code (fromX, fromY)}
+     * to {@code (toX, toY)} in O(1) (at most 10 coarse-cell probes, zero allocations).
+     * Used by v2 retreat/rush evaluation to detect when an outer defense belt has been torn open.
+     */
+    public float sampleCorridorThreat(
+        TacticalDomain domain,
+        float fromX,
+        float fromY,
+        float toX,
+        float toY
+    ){
+        if(cellCount <= 0 || domain == null) return 0f;
+        float dx = toX - fromX;
+        float dy = toY - fromY;
+        float dist = (float)Math.sqrt(dx * dx + dy * dy);
+        int samples = Math.max(2, Math.min(10, (int)(dist / CELL_WORLD_SIZE) + 1));
+
+        float[] arr = domain.usesAirThreat ? frontAirThreat : frontGroundThreat;
+        float sum = 0f;
+        float peak = 0f;
+        for(int s = 1; s <= samples; s++){
+            float t = (float)s / (float)samples;
+            int cx = worldToCellX(fromX + dx * t);
+            int cy = worldToCellY(fromY + dy * t);
+            float v = arr[idx(cx, cy)];
+            sum += v;
+            if(v > peak) peak = v;
+        }
+        float avg = sum / samples;
+        // Blend average corridor threat with peak choke threat so a single dense turret clump isn't hidden
+        return avg * 0.72f + peak * 0.28f;
+    }
+
+    /**
+     * Records or refreshes a freshly torn defense gap (e.g., AA cluster or frontline wall destroyed).
+     * Automatically suppresses local casualty memory around the breach so allied raiders/air squads
+     * immediately exploit the opening instead of detouring around fallen teammates.
+     */
+    public void recordHotBreach(
+        float worldX,
+        float worldY,
+        boolean groundBreach,
+        boolean airBreach,
+        float threatDrop
+    ){
+        if(cellCount <= 0) return;
+        int mask = (groundBreach ? BREACH_GROUND : 0) | (airBreach ? BREACH_AIR : 0);
+        if(mask == 0) return;
+
+        float mergeSq = BREACH_MERGE_RADIUS * BREACH_MERGE_RADIUS;
+        HotBreach chosen = null;
+        HotBreach weakest = hotBreaches[0];
+        boolean mergedExisting = false;
+
+        for(int i = 0; i < MAX_HOT_BREACHES; i++){
+            HotBreach hb = hotBreaches[i];
+            if(hb.active){
+                float dx = hb.worldX - worldX;
+                float dy = hb.worldY - worldY;
+                if(dx * dx + dy * dy <= mergeSq){
+                    chosen = hb;
+                    mergedExisting = true;
+                    break;
+                }
+                if(!weakest.active || hb.remainingSec < weakest.remainingSec){
+                    weakest = hb;
+                }
+            }else if(chosen == null){
+                chosen = hb;
+            }
+        }
+        if(chosen == null){
+            chosen = weakest;
+        }
+
+        boolean wasActive = chosen.active;
+        chosen.active = true;
+        if(!wasActive){
+            activeHotBreachCount++;
+        }
+        chosen.worldX = worldX;
+        chosen.worldY = worldY;
+        if(mergedExisting){
+            chosen.domainMask |= mask;
+            chosen.threatDrop = Math.max(chosen.threatDrop, Math.max(10f, threatDrop));
+        }else{
+            chosen.domainMask = mask;
+            chosen.threatDrop = Math.max(10f, threatDrop);
+        }
+        chosen.remainingSec = HOT_BREACH_DURATION_SEC;
+
+        // Suppress stale casualty memory inside a 2-cell radius of the breach
+        suppressCasualtyAround(worldX, worldY, 2, 0.15f);
+    }
+
+    /** Reduces casualty memory around a world coordinate by {@code keepFactor} (used on fresh breaches). */
+    public void suppressCasualtyAround(float worldX, float worldY, int radiusCells, float keepFactor){
+        if(cellCount <= 0 || !hasAnyCasualty) return;
+        float clamped = Math.max(0f, Math.min(1f, keepFactor));
+        int centerCx = worldToCellX(worldX);
+        int centerCy = worldToCellY(worldY);
+        int r = Math.max(0, radiusCells);
+        int minX = Math.max(0, centerCx - r);
+        int maxX = Math.min(gridWidth - 1, centerCx + r);
+        int minY = Math.max(0, centerCy - r);
+        int maxY = Math.min(gridHeight - 1, centerCy + r);
+
+        for(int cy = minY; cy <= maxY; cy++){
+            int rowBase = cy * gridWidth;
+            for(int cx = minX; cx <= maxX; cx++){
+                int i = rowBase + cx;
+                float v = casualtyMemory[i] * clamped;
+                casualtyMemory[i] = v < 0.1f ? 0f : v;
+            }
+        }
+    }
+
+    /** Decays active hot-breach lifetimes by {@code dtSec}. */
+    public void decayHotBreaches(float dtSec){
+        if(dtSec <= 0f || activeHotBreachCount <= 0) return;
+        int alive = 0;
+        for(int i = 0; i < MAX_HOT_BREACHES; i++){
+            HotBreach hb = hotBreaches[i];
+            if(!hb.active) continue;
+            hb.remainingSec -= dtSec;
+            if(hb.remainingSec <= 0f){
+                hb.clear();
+            }else{
+                alive++;
+            }
+        }
+        activeHotBreachCount = alive;
+    }
+
+    /** Returns count of currently active hot breaches in O(1). */
+    public int getActiveHotBreachCount(){
+        return activeHotBreachCount;
+    }
+
+    /** Direct read-only slot accessor for commander and debug visualization (0 .. MAX_HOT_BREACHES - 1). */
+    public HotBreach getHotBreach(int slot){
+        return hotBreaches[slot];
+    }
+
+    /** Returns true if any active matching-domain hot breach lies within {@code maxDistWorld} of (x, y). */
+    public boolean hasNearbyHotBreach(TacticalDomain domain, float x, float y, float maxDistWorld){
+        return activeHotBreachCount > 0 && findBestHotBreach(domain, x, y, maxDistWorld) != null;
+    }
+
+    /** Finds the highest-priority active hot breach matching {@code domain} within {@code maxDistWorld}. */
+    public HotBreach findBestHotBreach(TacticalDomain domain, float fromX, float fromY, float maxDistWorld){
+        if(activeHotBreachCount <= 0 || domain == null || maxDistWorld <= 0f) return null;
+        float maxSq = maxDistWorld * maxDistWorld;
+        HotBreach best = null;
+        float bestScore = Float.NEGATIVE_INFINITY;
+
+        for(int i = 0; i < MAX_HOT_BREACHES; i++){
+            HotBreach hb = hotBreaches[i];
+            if(!hb.matchesDomain(domain)) continue;
+            float dx = hb.worldX - fromX;
+            float dy = hb.worldY - fromY;
+            float dSq = dx * dx + dy * dy;
+            if(dSq > maxSq) continue;
+
+            float dist = (float)Math.sqrt(dSq);
+            float score = hb.threatDrop + hb.remainingSec * 4f - dist * 0.12f;
+            if(score > bestScore){
+                bestScore = score;
+                best = hb;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Returns effective casualty cost at coarse cell {@code (cx, cy)} for {@code domain},
+     * automatically dropping casualty fear by 85% inside active hot breaches.
+     */
+    public float getEffectiveCasualty(int cx, int cy, TacticalDomain domain){
+        float raw = getCasualty(cx, cy);
+        if(raw <= 0.01f || activeHotBreachCount <= 0 || domain == null) return raw;
+        float wx = cellToWorldX(cx);
+        float wy = cellToWorldY(cy);
+        float rSq = (CELL_WORLD_SIZE * 2.5f) * (CELL_WORLD_SIZE * 2.5f);
+        for(int i = 0; i < MAX_HOT_BREACHES; i++){
+            HotBreach hb = hotBreaches[i];
+            if(!hb.matchesDomain(domain)) continue;
+            float dx = hb.worldX - wx;
+            float dy = hb.worldY - wy;
+            if(dx * dx + dy * dy <= rSq){
+                return raw * 0.15f;
+            }
+        }
+        return raw;
+    }
+
+    // ---- Confirmed Outgoing Player Thrust Cluster Tracking (2.0s Confirmation Delay) ----
+
+    /** Prepares scratch buckets for a fresh 0.5s scan capture of outgoing player combat units. */
+    public void beginThrustCapture(){
+        for(int i = 0; i < MAX_THRUST_CLUSTERS; i++){
+            thrustScratch[i].reset();
+        }
+    }
+
+    /**
+     * Ingests a single outgoing player combat unit sample (already filtered to active moving/commanded
+     * attackers, excluding idle garrison units inside the player's own core).
+     */
+    public void addOutgoingHostileSample(
+        float unitX,
+        float unitY,
+        float predTargetX,
+        float predTargetY,
+        float dps,
+        boolean isFlying
+    ){
+        if(dps <= 0.5f) return;
+        float mergeSq = THRUST_MERGE_RADIUS * THRUST_MERGE_RADIUS;
+        int bestIdx = -1;
+        float bestDistSq = mergeSq;
+
+        for(int i = 0; i < MAX_THRUST_CLUSTERS; i++){
+            ThrustScratch s = thrustScratch[i];
+            if(!s.used){
+                if(bestIdx < 0){
+                    bestIdx = i;
+                }
+                continue;
+            }
+            float cx = s.sumX / s.count;
+            float cy = s.sumY / s.count;
+            float dx = cx - unitX;
+            float dy = cy - unitY;
+            float dSq = dx * dx + dy * dy;
+            if(dSq <= bestDistSq){
+                bestDistSq = dSq;
+                bestIdx = i;
+            }
+        }
+
+        if(bestIdx < 0){
+            // All 4 scratch slots occupied: merge into nearest existing cluster
+            bestDistSq = Float.MAX_VALUE;
+            for(int i = 0; i < MAX_THRUST_CLUSTERS; i++){
+                ThrustScratch s = thrustScratch[i];
+                float cx = s.sumX / s.count;
+                float cy = s.sumY / s.count;
+                float dx = cx - unitX;
+                float dy = cy - unitY;
+                float dSq = dx * dx + dy * dy;
+                if(dSq < bestDistSq){
+                    bestDistSq = dSq;
+                    bestIdx = i;
+                }
+            }
+        }
+
+        ThrustScratch target = thrustScratch[bestIdx];
+        target.used = true;
+        target.sumX += unitX;
+        target.sumY += unitY;
+        target.sumTargetX += predTargetX * dps;
+        target.sumTargetY += predTargetY * dps;
+        target.totalDps += dps;
+        if(isFlying){
+            target.airDps += dps;
+        }else{
+            target.groundDps += dps;
+        }
+        target.count++;
+    }
+
+    /**
+     * Matches newly captured outgoing clusters against persistent slots and advances their
+     * 2.0-second confirmation timers cleanly without per-frame allocations.
+     */
+    public void commitThrustClusters(float dtSec){
+        if(dtSec <= 0f) return;
+        float matchSq = (THRUST_MERGE_RADIUS * 1.45f) * (THRUST_MERGE_RADIUS * 1.45f);
+        int matchedMask = 0;
+
+        for(int si = 0; si < MAX_THRUST_CLUSTERS; si++){
+            ThrustScratch s = thrustScratch[si];
+            if(!s.used || s.count <= 0 || s.totalDps < 15f) continue;
+
+            float cx = s.sumX / s.count;
+            float cy = s.sumY / s.count;
+            float tx = s.sumTargetX / s.totalDps;
+            float ty = s.sumTargetY / s.totalDps;
+
+            // Match closest existing active slot not yet matched
+            int slot = -1;
+            boolean matchedExisting = false;
+            float bestDistSq = matchSq;
+            for(int ci = 0; ci < MAX_THRUST_CLUSTERS; ci++){
+                if((matchedMask & (1 << ci)) != 0) continue;
+                HostileThrustCluster cl = thrustClusters[ci];
+                if(!cl.active) continue;
+                float dx = cl.centroidX - cx;
+                float dy = cl.centroidY - cy;
+                float dSq = dx * dx + dy * dy;
+                if(dSq <= bestDistSq){
+                    bestDistSq = dSq;
+                    slot = ci;
+                    matchedExisting = true;
+                }
+            }
+
+            if(slot < 0){
+                // Allocate first free slot
+                for(int ci = 0; ci < MAX_THRUST_CLUSTERS; ci++){
+                    if((matchedMask & (1 << ci)) == 0 && !thrustClusters[ci].active){
+                        slot = ci;
+                        break;
+                    }
+                }
+            }
+            if(slot < 0){
+                // Replace weakest unconfirmed/lowest-DPS unmatched slot (never inherit its confirmedSec/target)
+                float weakestDps = Float.MAX_VALUE;
+                for(int ci = 0; ci < MAX_THRUST_CLUSTERS; ci++){
+                    if((matchedMask & (1 << ci)) != 0) continue;
+                    if(thrustClusters[ci].totalDps < weakestDps){
+                        weakestDps = thrustClusters[ci].totalDps;
+                        slot = ci;
+                    }
+                }
+            }
+            if(slot < 0) continue;
+
+            matchedMask |= (1 << slot);
+            HostileThrustCluster cl = thrustClusters[slot];
+            cl.active = true;
+            cl.centroidX = cx;
+            cl.centroidY = cy;
+            cl.predTargetX = matchedExisting ? (cl.predTargetX * 0.35f + tx * 0.65f) : tx;
+            cl.predTargetY = matchedExisting ? (cl.predTargetY * 0.35f + ty * 0.65f) : ty;
+            cl.totalDps = s.totalDps;
+            cl.airDps = s.airDps;
+            cl.groundDps = s.groundDps;
+            cl.unitCount = s.count;
+            cl.missedSec = 0f;
+            if(!matchedExisting){
+                cl.predictedOwnCoreIdx = -1;
+            }
+            cl.confirmedSec = matchedExisting
+                ? Math.min(30f, cl.confirmedSec + dtSec)
+                : Math.min(dtSec, THRUST_CONFIRM_DELAY_SEC * 0.5f);
+        }
+
+        // Age out unmatched clusters smoothly after 1.2s grace period
+        for(int ci = 0; ci < MAX_THRUST_CLUSTERS; ci++){
+            if((matchedMask & (1 << ci)) != 0) continue;
+            HostileThrustCluster cl = thrustClusters[ci];
+            if(!cl.active) continue;
+            cl.missedSec += dtSec;
+            if(cl.missedSec >= 1.2f){
+                cl.clear();
+            }
+        }
+    }
+
+    /** Returns number of outgoing player strike clusters that have passed the 2.0s confirmation delay. */
+    public int getConfirmedThrustClusterCount(){
+        int c = 0;
+        for(int i = 0; i < MAX_THRUST_CLUSTERS; i++){
+            if(thrustClusters[i].isConfirmed()) c++;
+        }
+        return c;
+    }
+
+    /** Direct read-only slot accessor for commander and debug visualization (0 .. MAX_THRUST_CLUSTERS - 1). */
+    public HostileThrustCluster getThrustCluster(int slot){
+        return thrustClusters[slot];
     }
 }

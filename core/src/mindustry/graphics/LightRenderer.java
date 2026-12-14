@@ -32,9 +32,10 @@ public class LightRenderer{
 
     public void add(float x, float y, float radius, Color color, float opacity){
         if(!enabled() || radius <= 0f) return;
-        if(!RenderOptimizer.shouldAcceptCircleLight(x, y, radius, opacity)) return;
+        float opacityScale = RenderOptimizer.getCircleLightOpacityScale(x, y, radius, opacity);
+        if(opacityScale < (1f / 255f)) return;
 
-        float res = Color.toFloatBits(color.r, color.g, color.b, opacity);
+        float res = Color.toFloatBits(color.r, color.g, color.b, opacity * opacityScale);
 
         if(circles.size <= circleIndex) circles.add(new CircleLight());
 

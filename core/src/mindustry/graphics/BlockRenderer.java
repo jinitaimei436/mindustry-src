@@ -28,7 +28,7 @@ import static mindustry.Vars.*;
 
 public class BlockRenderer{
     //TODO cracks take up far to much space, so I had to limit it to 7. this means larger blocks won't have cracks - draw tiling mirrored stuff instead?
-    public static final int crackRegions = 8, maxCrackSize = 7, chunkSize = 30, maxSpritesPerCacheTile = 6;
+    public static final int crackRegions = 8, maxCrackSize = 7, chunkSize = 30, maxSpritesPerCacheTile = 6, maxSpritesPerNormalCacheTile = 4;
     public static final boolean drawQuadtreeDebug = false;
     public static final boolean blockDrawCountDebug = false;
     public static final Color shadowColor = new Color(0, 0, 0, 0.71f), blendShadowColor = Color.white.cpy().lerp(Color.black, shadowColor.a);
@@ -74,6 +74,7 @@ public class BlockRenderer{
     private IntSeq[] queuedCacheIndices = new IntSeq[BuildingCacheLayer.amount];
     private IntSet dirtyChunks = new IntSet();
     private final IntSeq dirtyChunksBatch = new IntSeq();
+    private final Seq<Tile> cacheTiles = new Seq<>(false, 256, Tile.class);
 
     //only used when blockDrawCountDebug = true
     private ObjectIntMap<Block> blockDrawSprites = new ObjectIntMap<>();
@@ -172,14 +173,58 @@ public class BlockRenderer{
         }
     }
 
+    private static int maxSpritesPerTileForLayer(int layer){
+        return layer == BuildingCacheLayer.normal.ordinal() ? maxSpritesPerNormalCacheTile : maxSpritesPerCacheTile;
+    }
+
+    private void queueChunkLayerDraw(CacheChunk chunk, int layer, boolean checkDuplicate){
+        if(chunk == null || chunk.empty[layer] || chunk.caches[layer] == null) return;
+        int cacheIndex = chunk.spriteCacheIndices[layer];
+        IntSeq cacheIDsToDraw = queuedCacheDraws[layer].get(cacheIndex);
+        if(cacheIDsToDraw.isEmpty()){
+            queuedCacheIndices[layer].add(cacheIndex);
+        }
+        int cacheId = chunk.cacheIds[layer];
+        if(!checkDuplicate || !cacheIDsToDraw.contains(cacheId)){
+            cacheIDsToDraw.add(cacheId);
+        }
+    }
+
     public void cacheChunk(int layer, int cx, int cy){
-        int required = chunkSize * chunkSize * maxSpritesPerCacheTile;
+        int required = chunkSize * chunkSize * maxSpritesPerTileForLayer(layer);
 
         CacheChunk chunk = cacheChunks[cx][cy];
         if(chunk == null){
             chunk = cacheChunks[cx][cy] = new CacheChunk();
         }
 
+        final Team pteam = player.team();
+        final int x1 = cx * chunkSize, y1 = cy * chunkSize, x2 = x1 + chunkSize, y2 = y1 + chunkSize;
+        final int targetLayer = layer;
+        cacheTiles.clear();
+        blockCachedTree.intersect(x1 * tilesize, y1 * tilesize, chunkSize * tilesize, chunkSize * tilesize, tile -> {
+            //only draw blocks strictly inside the chunk
+            if(!(tile.x >= x1 && tile.x < x2 && tile.y >= y1 && tile.y < y2) || !tile.block().drawCached || tile.block().buildingCacheLayer.ordinal() != targetLayer) return;
+            Building build = tile.build;
+            if(build == null || !build.inFogTo(pteam) || build.wasVisible){
+                cacheTiles.add(tile);
+            }
+        });
+
+        chunk.lastSeenTeam = pteam;
+        if(cacheTiles.isEmpty()){
+            chunk.empty[layer] = true;
+            chunk.dirty[layer] = false;
+            SpriteCache existing = chunk.caches[layer];
+            if(existing != null){
+                existing.beginCache(chunk.cacheIds[layer]);
+                existing.reserve(required);
+                chunk.cacheIds[layer] = existing.endCache();
+            }
+            return;
+        }
+
+        chunk.empty[layer] = false;
         SpriteCache cache = chunk.caches[layer];
         if(cache == null){
             var cacheArr = caches[layer];
@@ -201,34 +246,26 @@ public class BlockRenderer{
         try{
             Draw.flush();
             batch = cbatch;
-            Team pteam = player.team();
-            chunk.lastSeenTeam = pteam;
-            int x1 = cx * chunkSize, y1 = cy * chunkSize, x2 = x1 + chunkSize, y2 = y1 + chunkSize;
 
-            blockCachedTree.intersect(cx * chunkSize * tilesize, cy * chunkSize * tilesize, chunkSize * tilesize, chunkSize * tilesize, tile -> {
-                //only draw blocks strictly inside the chunk
-                if(!(tile.x >= x1 && tile.x < x2 && tile.y >= y1 && tile.y < y2) || !tile.block().drawCached || tile.block().buildingCacheLayer.ordinal() != layer) return;
-
+            for(int ti = 0, tn = cacheTiles.size; ti < tn; ti++){
+                Tile tile = cacheTiles.items[ti];
                 Block block = tile.block();
                 Building build = tile.build;
 
-                boolean visible = (build == null || !build.inFogTo(pteam));
+                block.drawBaseCached(tile);
+                Draw.reset();
+                Draw.z(Layer.block);
 
-                if(visible || build.wasVisible){
-                    block.drawBaseCached(tile);
-                    Draw.reset();
+                if(build != null && build.team != pteam && build.block.drawTeamOverlay){
+                    build.drawTeam();
                     Draw.z(Layer.block);
-
-                    if(build != null && build.team != pteam && build.block.drawTeamOverlay){
-                        build.drawTeam();
-                        Draw.z(Layer.block);
-                    }
-                    Draw.reset();
                 }
-            });
+                Draw.reset();
+            }
         }finally{
             Draw.flush();
             batch = lastBatch;
+            cacheTiles.clear();
         }
 
         chunk.dirty[layer] = false;
@@ -669,11 +706,7 @@ public class BlockRenderer{
 
             for(int layer = 0; layer < BuildingCacheLayer.amount; layer++){
                 //record the sprite cache IDs that will be drawn in queuedCacheIndices, and record the actual cache IDs of the respective sprite caches in queuedCacheDraws
-                IntSeq cacheIDsToDraw = queuedCacheDraws[layer].get(chunk.spriteCacheIndices[layer]);
-                if(cacheIDsToDraw.isEmpty()){
-                    queuedCacheIndices[layer].add(chunk.spriteCacheIndices[layer]);
-                }
-                cacheIDsToDraw.add(chunk.cacheIds[layer]);
+                queueChunkLayerDraw(chunk, layer, false);
             }
         }
 
@@ -731,7 +764,12 @@ public class BlockRenderer{
 
                                     for(int l = 0; l < BuildingCacheLayer.amount; l++){
                                         if(chunk == null || chunk.dirty[l]){
+                                            boolean wasEmpty = chunk == null || chunk.empty[l] || chunk.caches[l] == null;
                                             cacheChunk(l, cx, cy);
+                                            chunk = cacheChunks[cx][cy];
+                                            if(wasEmpty && chunk != null && !chunk.empty[l]){
+                                                queueChunkLayerDraw(chunk, l, true);
+                                            }
                                         }
                                     }
                                 });
@@ -750,7 +788,12 @@ public class BlockRenderer{
 
                                     for(int l = 0; l < BuildingCacheLayer.amount; l++){
                                         if(chunk == null || chunk.dirty[l]){
+                                            boolean wasEmpty = chunk == null || chunk.empty[l] || chunk.caches[l] == null;
                                             cacheChunk(l, cx, cy);
+                                            chunk = cacheChunks[cx][cy];
+                                            if(wasEmpty && chunk != null && !chunk.empty[l]){
+                                                queueChunkLayerDraw(chunk, l, true);
+                                            }
                                         }
                                     }
                                 }
@@ -827,7 +870,7 @@ public class BlockRenderer{
                         Draw.z(Layer.block);
                     }
 
-                    if(build.team != pteam){
+                    if(build.team != pteam && !block.drawCached){
                         if(build.block.drawTeamOverlay){
                             build.drawTeam();
                             Draw.z(Layer.block);
@@ -999,11 +1042,13 @@ public class BlockRenderer{
         int[] spriteCacheIndices = new int[BuildingCacheLayer.amount];
         int[] cacheIds = new int[BuildingCacheLayer.amount];
         boolean[] dirty = new boolean[BuildingCacheLayer.amount];
+        boolean[] empty = new boolean[BuildingCacheLayer.amount];
 
         Team lastSeenTeam;
 
         {
             Arrays.fill(dirty, true);
+            Arrays.fill(empty, true);
         }
     }
 

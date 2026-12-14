@@ -6,6 +6,7 @@ import arc.math.*;
 import arc.util.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.game.*;
 import mindustry.graphics.*;
@@ -99,6 +100,8 @@ public class SolidPump extends Pump{
         @Override
         public void pickedUp(){
             boost = validTiles = 0f;
+            pumpBackoff = 0;
+            lastBackoffPowerStatus = -1f;
         }
 
         @Override
@@ -116,6 +119,35 @@ public class SolidPump extends Pump{
         @Override
         public boolean shouldConsume(){
             return liquids.get(result) < liquidCapacity - 0.01f;
+        }
+
+        @Override
+        public boolean tryFastBackoffTick(){
+            if(pumpBackoff <= 0) return false;
+            boolean consumersStable = !block.hasConsumers
+                || (block.nonOptionalConsumers.length == 1
+                    && block.nonOptionalConsumers[0] == block.consPower
+                    && power != null
+                    && power.status == lastBackoffPowerStatus);
+            if(getClass() == SolidPumpBuild.class
+                && LogicOptimizer.isEnabled()
+                && enabled
+                && !cheating()
+                && !hasItems
+                && block.updateConsumers.length == 0
+                && consumersStable
+                && result != null
+                && liquids.get(result) >= liquidCapacity - 0.001f
+                && warmup <= 0.005f
+                && lastPump == 0f
+                && efficiency == 0f
+                && optionalEfficiency == 0f){
+                pumpBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
+            }
+            pumpBackoff = 0;
+            return false;
         }
 
         @Override
@@ -137,7 +169,25 @@ public class SolidPump extends Pump{
 
             pumpTime += warmup * edelta();
 
+            float beforeAmt = typeLiquid();
             dumpLiquid(result);
+            float afterAmt = typeLiquid();
+
+            if(getClass() == SolidPumpBuild.class
+                && !hasItems
+                && block.updateConsumers.length == 0
+                && efficiency == 0f
+                && optionalEfficiency == 0f
+                && lastPump == 0f
+                && warmup <= 0.005f
+                && afterAmt >= liquidCapacity - 0.001f
+                && beforeAmt - afterAmt <= 0.0001f){
+                int backoff = LogicOptimizer.getBlockedPumpBackoffFrames();
+                if(backoff > 0){
+                    pumpBackoff = backoff;
+                    lastBackoffPowerStatus = power != null ? power.status : 1f;
+                }
+            }
         }
 
         @Override
@@ -149,6 +199,7 @@ public class SolidPump extends Pump{
         @Override
         public void onProximityUpdate(){
             super.onProximityAdded();
+            pumpBackoff = 0;
 
             boost = sumAttribute(attribute, tile.x, tile.y) / size / size;
             validTiles = 0f;

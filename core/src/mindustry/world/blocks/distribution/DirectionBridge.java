@@ -190,8 +190,9 @@ public class DirectionBridge extends Block{
         }
         Draw.alpha(Renderer.bridgeOpacity);
 
-        if(RenderOptimizer.shouldDrawBridgeArrows()){
-            Draw.alpha(Lod.alpha1);
+        float arrowAlpha = RenderOptimizer.getBridgeArrowAlpha();
+        if(arrowAlpha >= 1f / 255f){
+            Draw.alpha(arrowAlpha);
             for(float i = 6f; i <= len + size * tilesize - 5f; i += 5f){
                 Draw.rect(arrowRegion, x1 + Geometry.d4x(rotation) * i, y1 + Geometry.d4y(rotation) * i, angle);
             }

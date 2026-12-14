@@ -12,6 +12,7 @@ import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
@@ -166,11 +167,14 @@ public class ForceProjector extends Block{
     public class ForceBuild extends Building implements Ranged, ExplosionShield{
         public boolean broken = true;
         public float buildup, radscl, hit, warmup, phaseHeat;
+        private transient int forceBackoff;
+        private transient float lastForceEff = -1f;
 
         @Override
         public void setProp(LAccess prop, double value){
             if(prop == LAccess.shield){
                 buildup = Math.max(shieldHealth + phaseShieldBoost * phaseHeat - (float)value, 0f);
+                forceBackoff = 0;
             }else{
                 super.setProp(prop, value);
             }
@@ -197,10 +201,44 @@ public class ForceProjector extends Block{
         public void pickedUp(){
             super.pickedUp();
             radscl = warmup = 0f;
+            forceBackoff = 0;
+            lastForceEff = -1f;
         }
 
         @Override
         public boolean inFogTo(Team viewer){
+            return false;
+        }
+
+        @Override
+        public boolean tryFastBackoffTick(){
+            if(forceBackoff <= 0) return false;
+            boolean optionalStable = block.optionalConsumers.length == 0
+                || (itemConsumer instanceof ConsumeItems ci
+                    && ci.multiplier == Consume.defaultMultiplier
+                    && !consumeTriggerValid()
+                    && (items == null || items.total() == 0)
+                    && optionalEfficiency == 0f);
+            if(LogicOptimizer.isEnabled()
+                && enabled
+                && !cheating()
+                && block.updateConsumers.length == 0
+                && block.nonOptionalConsumers.length == 1
+                && block.nonOptionalConsumers[0] == block.consPower
+                && optionalStable
+                && power != null
+                && power.status == lastForceEff
+                && efficiency == lastForceEff
+                && !broken
+                && buildup <= 0f
+                && hit <= 0f
+                && phaseHeat <= 0.001f
+                && Groups.bullet.isEmpty()){
+                forceBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
+            }
+            forceBackoff = 0;
             return false;
         }
 
@@ -255,12 +293,26 @@ public class ForceProjector extends Block{
             }
 
             deflectBullets();
+
+            int backoff = LogicOptimizer.getSteadyProjectorBackoffFrames();
+            if(backoff > 0
+                && !broken
+                && buildup <= 0f
+                && hit <= 0f
+                && !phaseValid
+                && phaseHeat <= 0.001f
+                && Groups.bullet.isEmpty()
+                && Math.abs(warmup - efficiency) <= 0.001f
+                && Math.abs(radscl - warmup) <= 0.001f){
+                forceBackoff = backoff;
+                lastForceEff = efficiency;
+            }
         }
 
         public void deflectBullets(){
             float realRadius = realRadius();
 
-            if(realRadius > 0 && !broken){
+            if(realRadius > 0 && !broken && !Groups.bullet.isEmpty()){
                 paramBlock = ForceProjector.this;
                 paramEntity = this;
                 Groups.bullet.intersect(x - realRadius, y - realRadius, realRadius * 2f, realRadius * 2f, shieldConsumer);
@@ -271,6 +323,7 @@ public class ForceProjector extends Block{
         public boolean absorbExplosion(float ex, float ey, float damage){
             boolean absorb = !broken && Intersector.isInRegularPolygon(sides, x, y, realRadius(), shieldRotation, ex, ey);
             if(absorb){
+                forceBackoff = 0;
                 absorbEffect.at(ex, ey);
                 hit = 1f;
                 buildup += damage * crashDamageMultiplier;
@@ -361,6 +414,8 @@ public class ForceProjector extends Block{
             radscl = read.f();
             warmup = read.f();
             phaseHeat = read.f();
+            forceBackoff = 0;
+            lastForceEff = -1f;
         }
     }
 }

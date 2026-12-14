@@ -2,8 +2,10 @@ package mindustry.world.blocks.distribution;
 
 import arc.math.*;
 import arc.util.*;
+import arc.util.io.*;
 import mindustry.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.world.*;
@@ -33,6 +35,7 @@ public class Router extends Block{
         public Tile lastInput;
         public float time;
         public @Nullable BlockUnitc unit;
+        private transient int jammedBackoff;
 
         @Override
         public Unit unit(){
@@ -54,6 +57,25 @@ public class Router extends Block{
         }
 
         @Override
+        public void onProximityUpdate(){
+            super.onProximityUpdate();
+            jammedBackoff = 0;
+            noSleep();
+        }
+
+        @Override
+        public boolean tryFastBackoffTick(){
+            if(jammedBackoff <= 0) return false;
+            if(LogicOptimizer.isEnabled() && enabled && !cheating() && !block.hasConsumers && efficiency == 1f && lastItem != null && (unit == null || !isControlled())){
+                jammedBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
+            }
+            jammedBackoff = 0;
+            return false;
+        }
+
+        @Override
         public void updateTile(){
             if(lastItem == null && items.any()){
                 lastItem = items.first();
@@ -68,7 +90,14 @@ public class Router extends Block{
                     target.handleItem(this, lastItem);
                     items.remove(lastItem, 1);
                     lastItem = null;
+                }else if(target == null && time >= 1f && (unit == null || !isControlled())){
+                    int backoff = LogicOptimizer.getJammedJunctionBackoffFrames();
+                    if(backoff > 0){
+                        jammedBackoff = backoff;
+                    }
                 }
+            }else if(LogicOptimizer.isEnabled() && Mathf.equal(timeScale, 1f) && timeScaleDuration <= 0f){
+                sleep();
             }
         }
 
@@ -84,6 +113,8 @@ public class Router extends Block{
 
         @Override
         public void handleItem(Building source, Item item){
+            jammedBackoff = 0;
+            noSleep();
             items.add(item, 1);
             lastItem = item;
             time = 0f;
@@ -92,11 +123,19 @@ public class Router extends Block{
 
         @Override
         public int removeStack(Item item, int amount){
+            jammedBackoff = 0;
             int result = super.removeStack(item, amount);
             if(result != 0 && item == lastItem){
                 lastItem = null;
             }
             return result;
+        }
+
+        @Override
+        public void read(Reads read, byte revision){
+            super.read(read, revision);
+            jammedBackoff = 0;
+            noSleep();
         }
 
         public Building getTileTarget(Item item, Tile from, boolean set){

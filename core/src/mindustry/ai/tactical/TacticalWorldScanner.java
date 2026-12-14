@@ -36,8 +36,10 @@ public class TacticalWorldScanner{
     public static final int SCAN_INTERVAL_FRAMES = 30;
     /** Coarse terrain rows scanned per tick during the TERRAIN phase. */
     private static final int TERRAIN_ROWS_PER_FRAME = 4;
-    /** Hostile buildings evaluated per tick during the BUILDINGS phase. */
+    /** Hostile buildings evaluated per tick during the synchronous BUILDINGS phase. */
     private static final int BUILDINGS_PER_FRAME = 28;
+    /** Buildings copied into flat async SoA arrays per tick (cheap field reads, no disc rasterization). */
+    private static final int ASYNC_BUILDINGS_PER_FRAME = 64;
     /** Exponential casualty decay factor applied once per completed 0.5s scan cycle. */
     public static final float CASUALTY_DECAY_PER_CYCLE = 0.965f;
     /** Faster decay factor for recent damage heat on AI's own cores/frontline buildings. */
@@ -65,6 +67,7 @@ public class TacticalWorldScanner{
     private int framesUntilNextScan = 0;
     private int scanCycleCounter = 0;
     private boolean refreshOwnDefenseThisCycle = true;
+    private boolean capturingAsyncThisCycle = false;
 
     // Incremental terrain cache: full scan runs once per map, subsequent cycles only update dirty 4x4 cells
     private boolean initialTerrainScanned = false;
@@ -94,6 +97,7 @@ public class TacticalWorldScanner{
         framesUntilNextScan = 0;
         scanCycleCounter = 0;
         refreshOwnDefenseThisCycle = true;
+        capturingAsyncThisCycle = false;
         initialTerrainScanned = false;
         asyncRasterDone = false;
         asyncSnapshot.reset();
@@ -151,6 +155,7 @@ public class TacticalWorldScanner{
             grid.resize(world.width(), world.height());
             phase = ScanPhase.IDLE;
             framesUntilNextScan = 0;
+            capturingAsyncThisCycle = false;
             initialTerrainScanned = false;
             asyncRasterDone = false;
             dirtyCellQueue.clear();
@@ -191,6 +196,11 @@ public class TacticalWorldScanner{
 
             case ASYNC_PENDING:
                 if(!isAsyncRasterAllowed()){
+                    capturingAsyncThisCycle = false;
+                    hostileListIdx = 0;
+                    buildingCursor = 0;
+                    ownListIdx = 0;
+                    ownBuildingCursor = 0;
                     phase = ScanPhase.BUILDINGS;
                     stepBuildingsSlice();
                 }
@@ -208,9 +218,10 @@ public class TacticalWorldScanner{
             && ParallelFrameScheduler.getOverlapWorkerCount() > 0;
     }
 
-    /** Returns true when terrain is ready and dynamic threat/value rasterization awaits Render-Overlap dispatch. */
+    /** Returns true when terrain and time-sliced building SoA capture are ready for Render-Overlap dispatch. */
     public boolean wantsAsyncRaster(){
         return phase == ScanPhase.ASYNC_PENDING
+            && capturingAsyncThisCycle
             && grid.getCellCount() > 0
             && world != null
             && grid.getTileWidth() == world.width()
@@ -218,43 +229,14 @@ public class TacticalWorldScanner{
     }
 
     /**
-     * Main-thread Render-Overlap snapshot capture: copies hostile turrets, high-value targets,
-     * own defense turrets, and living combat units into flat primitive SoA arrays.
+     * Main-thread Render-Overlap finalization: hostile/friendly buildings were already time-sliced
+     * into {@link #asyncSnapshot} during BUILDINGS/OWN_DEFENSE, so this frame only snapshots live
+     * combat units before handing off heavy disc rasterization + bait suspicion to the overlap worker.
      */
     public boolean prepareAsyncRasterSnapshot(){
         if(!wantsAsyncRaster()) return false;
 
-        boolean recomputeBait = (scanCycleCounter & 1) == 1;
-        asyncSnapshot.beginCapture(recomputeBait);
-
-        for(int li = 0; li < hostileBuildingLists.size; li++){
-            Seq<Building> buildings = hostileBuildingLists.get(li);
-            if(buildings == null) continue;
-            for(int bi = 0, bn = buildings.size; bi < bn; bi++){
-                Building b = buildings.get(bi);
-                if(b == null || !b.isValid() || b.team == aiTeam || b.team == Team.derelict){
-                    continue;
-                }
-                captureBuildingThreat(b);
-                float value = evaluateBuildingTargetValue(b);
-                if(value > 0f){
-                    asyncSnapshot.addTargetValue(b.x, b.y, value);
-                }
-            }
-        }
-
-        if(refreshOwnDefenseThisCycle){
-            for(int li = 0; li < ownDefenseLists.size; li++){
-                Seq<Building> buildings = ownDefenseLists.get(li);
-                if(buildings == null) continue;
-                for(int bi = 0, bn = buildings.size; bi < bn; bi++){
-                    Building b = buildings.get(bi);
-                    if(b == null || !b.isValid() || b.team != aiTeam) continue;
-                    captureFriendlyDefense(b);
-                }
-            }
-        }
-
+        grid.beginThrustCapture();
         if(Groups.unit != null){
             for(int i = 0, n = Groups.unit.size(); i < n; i++){
                 Unit u = Groups.unit.index(i);
@@ -268,6 +250,7 @@ public class TacticalWorldScanner{
                         float gDps = u.type.targetGround ? dps : 0f;
                         float aDps = u.type.targetAir ? dps : 0f;
                         asyncSnapshot.addMobileThreat(u.x, u.y, range, gDps, aDps);
+                        captureOutgoingPlayerThrust(u, dps);
                     }
                 }
 
@@ -296,12 +279,15 @@ public class TacticalWorldScanner{
 
         boolean ok = asyncRasterDone;
         asyncRasterDone = false;
+        capturingAsyncThisCycle = false;
 
         if(ok){
             grid.commitPreparedBackBuffer();
             grid.decayCasualties(CASUALTY_DECAY_PER_CYCLE);
             grid.decayFriendlyDamage(FRIENDLY_DAMAGE_DECAY_PER_CYCLE);
             grid.decayBuildChurn(BUILD_CHURN_DECAY_PER_CYCLE);
+            grid.decayHotBreaches(0.5f);
+            grid.commitThrustClusters(0.5f);
 
             hostileBuildingLists.clear();
             ownDefenseLists.clear();
@@ -322,6 +308,7 @@ public class TacticalWorldScanner{
     /** Called on non-destructive drains (pause / autosave / mode switch) after overlap workers stop. */
     public void abortAsyncRaster(){
         asyncRasterDone = false;
+        capturingAsyncThisCycle = false;
         if(phase == ScanPhase.ASYNC_IN_FLIGHT){
             grid.resetBackDynamicLayers(!refreshOwnDefenseThisCycle);
             hostileListIdx = 0;
@@ -342,6 +329,7 @@ public class TacticalWorldScanner{
         scanCycleCounter++;
         // Refresh own turret cover every 2nd cycle (~1.0s) and preserve committed heatmap in between
         refreshOwnDefenseThisCycle = (!grid.hasCommittedSnapshot() || (scanCycleCounter & 1) == 1);
+        capturingAsyncThisCycle = false;
         grid.beginBackBufferWrite(initialTerrainScanned, !refreshOwnDefenseThisCycle);
 
         terrainRowCursor = 0;
@@ -431,7 +419,7 @@ public class TacticalWorldScanner{
                 processed++;
             }
             if(dirtyCellQueue.size == 0){
-                phase = isAsyncRasterAllowed() ? ScanPhase.ASYNC_PENDING : ScanPhase.BUILDINGS;
+                enterBuildingsPhase();
             }
             return;
         }
@@ -446,8 +434,22 @@ public class TacticalWorldScanner{
         terrainRowCursor = endRow;
         if(terrainRowCursor >= gh){
             initialTerrainScanned = true;
-            phase = isAsyncRasterAllowed() ? ScanPhase.ASYNC_PENDING : ScanPhase.BUILDINGS;
+            enterBuildingsPhase();
         }
+    }
+
+    private void enterBuildingsPhase(){
+        hostileListIdx = 0;
+        buildingCursor = 0;
+        ownListIdx = 0;
+        ownBuildingCursor = 0;
+        if(isAsyncRasterAllowed()){
+            capturingAsyncThisCycle = true;
+            asyncSnapshot.beginCapture((scanCycleCounter & 1) == 1);
+        }else{
+            capturingAsyncThisCycle = false;
+        }
+        phase = ScanPhase.BUILDINGS;
     }
 
     private void scanTerrainCell(int cx, int cy, int mapW, int mapH){
@@ -456,27 +458,23 @@ public class TacticalWorldScanner{
         int tyStart = cy * TacticalFieldGrid.CELL_TILES;
         int tyEnd = Math.min(mapH, tyStart + TacticalFieldGrid.CELL_TILES);
 
-        int totalTiles = 0;
-        int groundPass = 0;
-        int hoverPass = 0;
-        int legsPass = 0;
-        int navalPass = 0;
         int cellW = txEnd - txStart;
         int cellH = tyEnd - tyStart;
-        int groundRowOpen = 0, groundColOpen = 0;
-        int hoverRowOpen = 0, hoverColOpen = 0;
-        int legsRowOpen = 0, legsColOpen = 0;
-        int navalRowOpen = 0, navalColOpen = 0;
+        int totalTiles = 0;
+        int groundMask = 0;
+        int hoverMask = 0;
+        int legsMask = 0;
+        int navalMask = 0;
         float hostileWallHp = 0f;
         boolean hasHostileWall = false;
 
         for(int ty = tyStart; ty < tyEnd; ty++){
-            int rBit = 1 << (ty - tyStart);
+            int localRow = (ty - tyStart) * cellW;
             for(int tx = txStart; tx < txEnd; tx++){
                 Tile tile = world.rawTile(tx, ty);
                 if(tile == null) continue;
                 totalTiles++;
-                int cBit = 1 << (tx - txStart);
+                int bit = 1 << (localRow + (tx - txStart));
 
                 boolean isDeep = tile.floor().isDeep();
                 boolean isLiquid = tile.floor().isLiquid;
@@ -487,24 +485,16 @@ public class TacticalWorldScanner{
                 boolean hostileSolid = solid && build != null && build.team != aiTeam && build.team != Team.derelict;
 
                 if(!isDeep && !naturalSolid && !ownTeamSolid){
-                    groundPass++;
-                    groundRowOpen |= rBit;
-                    groundColOpen |= cBit;
+                    groundMask |= bit;
                 }
                 if(!naturalSolid && !ownTeamSolid){
-                    hoverPass++;
-                    hoverRowOpen |= rBit;
-                    hoverColOpen |= cBit;
+                    hoverMask |= bit;
                 }
                 if(!isDeep && (!tile.legSolid() || hostileSolid)){
-                    legsPass++;
-                    legsRowOpen |= rBit;
-                    legsColOpen |= cBit;
+                    legsMask |= bit;
                 }
                 if(isLiquid && !naturalSolid && !ownTeamSolid){
-                    navalPass++;
-                    navalRowOpen |= rBit;
-                    navalColOpen |= cBit;
+                    navalMask |= bit;
                 }
 
                 if(hostileSolid){
@@ -515,25 +505,20 @@ public class TacticalWorldScanner{
             }
         }
 
-        int fullRowMask = (1 << cellH) - 1;
-        int fullColMask = (1 << cellW) - 1;
-
         int flags = TacticalDomain.PASS_AIR;
         if(totalTiles > 0){
-            if(groundPass * 8 >= totalTiles * 3
-                && (groundRowOpen == fullRowMask || groundColOpen == fullColMask)){
+            int minGround = totalTiles == 16 ? 6 : Math.max(1, (6 * totalTiles + 15) / 16);
+            int minNaval = totalTiles == 16 ? 7 : Math.max(1, (7 * totalTiles + 15) / 16);
+            if(TacticalFieldGrid.isCoarseCellTraversable(groundMask, cellW, cellH, minGround, false)){
                 flags |= TacticalDomain.PASS_GROUND;
             }
-            if(hoverPass * 8 >= totalTiles * 3
-                && (hoverRowOpen == fullRowMask || hoverColOpen == fullColMask)){
+            if(TacticalFieldGrid.isCoarseCellTraversable(hoverMask, cellW, cellH, minGround, false)){
                 flags |= TacticalDomain.PASS_HOVER;
             }
-            if(legsPass * 8 >= totalTiles * 3
-                && (legsRowOpen == fullRowMask || legsColOpen == fullColMask)){
+            if(TacticalFieldGrid.isCoarseCellTraversable(legsMask, cellW, cellH, minGround, false)){
                 flags |= TacticalDomain.PASS_LEGS;
             }
-            if(navalPass * 8 >= totalTiles * 3
-                && (navalRowOpen == fullRowMask || navalColOpen == fullColMask)){
+            if(TacticalFieldGrid.isCoarseCellTraversable(navalMask, cellW, cellH, minNaval, true)){
                 flags |= TacticalDomain.PASS_NAVAL;
             }
         }
@@ -547,9 +532,17 @@ public class TacticalWorldScanner{
     }
 
     private void stepBuildingsSlice(){
+        if(capturingAsyncThisCycle && !isAsyncRasterAllowed()){
+            capturingAsyncThisCycle = false;
+            hostileListIdx = 0;
+            buildingCursor = 0;
+            ownListIdx = 0;
+            ownBuildingCursor = 0;
+        }
+        int budget = capturingAsyncThisCycle ? ASYNC_BUILDINGS_PER_FRAME : BUILDINGS_PER_FRAME;
         int processed = 0;
 
-        while(hostileListIdx < hostileBuildingLists.size && processed < BUILDINGS_PER_FRAME){
+        while(hostileListIdx < hostileBuildingLists.size && processed < budget){
             Seq<Building> buildings = hostileBuildingLists.get(hostileListIdx);
 
             if(buildings == null || buildingCursor >= buildings.size){
@@ -565,17 +558,29 @@ public class TacticalWorldScanner{
                 continue;
             }
 
-            stampBuildingThreat(b);
-            float value = evaluateBuildingTargetValue(b);
-            if(value > 0f){
-                grid.addBackTargetValue(b.x, b.y, value);
+            if(capturingAsyncThisCycle){
+                captureBuildingThreat(b);
+                float value = evaluateBuildingTargetValue(b);
+                if(value > 0f){
+                    asyncSnapshot.addTargetValue(b.x, b.y, value);
+                }
+            }else{
+                stampBuildingThreat(b);
+                float value = evaluateBuildingTargetValue(b);
+                if(value > 0f){
+                    grid.addBackTargetValue(b.x, b.y, value);
+                }
             }
         }
 
         if(hostileListIdx >= hostileBuildingLists.size){
             ownListIdx = 0;
             ownBuildingCursor = 0;
-            phase = refreshOwnDefenseThisCycle ? ScanPhase.OWN_DEFENSE : ScanPhase.UNITS;
+            if(refreshOwnDefenseThisCycle){
+                phase = ScanPhase.OWN_DEFENSE;
+            }else{
+                phase = capturingAsyncThisCycle ? ScanPhase.ASYNC_PENDING : ScanPhase.UNITS;
+            }
         }
     }
 
@@ -584,8 +589,18 @@ public class TacticalWorldScanner{
      * populating {@code friendlyDefense} so defending squads rally inside intact turret cover.
      */
     private void stepOwnDefenseSlice(){
+        if(capturingAsyncThisCycle && !isAsyncRasterAllowed()){
+            capturingAsyncThisCycle = false;
+            hostileListIdx = 0;
+            buildingCursor = 0;
+            ownListIdx = 0;
+            ownBuildingCursor = 0;
+            phase = ScanPhase.BUILDINGS;
+            return;
+        }
+        int budget = capturingAsyncThisCycle ? ASYNC_BUILDINGS_PER_FRAME : BUILDINGS_PER_FRAME;
         int processed = 0;
-        while(ownListIdx < ownDefenseLists.size && processed < BUILDINGS_PER_FRAME){
+        while(ownListIdx < ownDefenseLists.size && processed < budget){
             Seq<Building> buildings = ownDefenseLists.get(ownListIdx);
             if(buildings == null || ownBuildingCursor >= buildings.size){
                 ownListIdx++;
@@ -596,11 +611,15 @@ public class TacticalWorldScanner{
             Building b = buildings.get(ownBuildingCursor++);
             processed++;
             if(b == null || !b.isValid() || b.team != aiTeam) continue;
-            stampFriendlyDefense(b);
+            if(capturingAsyncThisCycle){
+                captureFriendlyDefense(b);
+            }else{
+                stampFriendlyDefense(b);
+            }
         }
 
         if(ownListIdx >= ownDefenseLists.size){
-            phase = ScanPhase.UNITS;
+            phase = capturingAsyncThisCycle ? ScanPhase.ASYNC_PENDING : ScanPhase.UNITS;
         }
     }
 
@@ -622,31 +641,126 @@ public class TacticalWorldScanner{
 
     private void stepUnitsSlice(){
         // Scan living hostile units (ensures targets exist even when player is coreless / buildingless)
-        Groups.unit.each(u -> {
-            if(u == null || u.dead || u.team == aiTeam || u.team == Team.derelict) return;
-            if(u.controller() instanceof MissileAI) return;
+        grid.beginThrustCapture();
+        if(Groups.unit != null){
+            for(int i = 0, n = Groups.unit.size(); i < n; i++){
+                Unit u = Groups.unit.index(i);
+                if(u == null || u.dead || u.team == null || u.team == aiTeam || u.team == Team.derelict) continue;
+                if(u.controller() instanceof MissileAI) continue;
 
-            // Stamp living combat unit DPS into both pathing threat & dedicated mobileHostileThreat
-            if(u.type != null && u.type.hasWeapons() && u.type.canAttack){
-                float dps = Math.min(1200f, TacticalUnitProfile.getCachedEstimatedDps(u.type));
-                if(dps > 0.5f){
-                    float range = Math.max(48f, u.range());
-                    float gDps = u.type.targetGround ? dps : 0f;
-                    float aDps = u.type.targetAir ? dps : 0f;
-                    grid.stampBackMobileThreatCircle(u.x, u.y, range, gDps, aDps);
+                // Stamp living combat unit DPS into both pathing threat & dedicated mobileHostileThreat
+                if(u.type != null && u.type.hasWeapons() && u.type.canAttack){
+                    float dps = Math.min(1200f, TacticalUnitProfile.getCachedEstimatedDps(u.type));
+                    if(dps > 0.5f){
+                        float range = Math.max(48f, u.range());
+                        float gDps = u.type.targetGround ? dps : 0f;
+                        float aDps = u.type.targetAir ? dps : 0f;
+                        grid.stampBackMobileThreatCircle(u.x, u.y, range, gDps, aDps);
+                        captureOutgoingPlayerThrust(u, dps);
+                    }
                 }
-            }
 
-            // Stamp survivor target value scaled by unit tier (fallback 10f for non-tiered core ships)
-            int tier = u.type != null ? TacticalUnitProfile.getCachedUnitTier(u.type) : 0;
-            float val = TacticalFieldGrid.unitTierTargetValue(tier);
-            if(val <= 0f){
-                val = 10f;
+                // Stamp survivor target value scaled by unit tier (fallback 10f for non-tiered core ships)
+                int tier = u.type != null ? TacticalUnitProfile.getCachedUnitTier(u.type) : 0;
+                float val = TacticalFieldGrid.unitTierTargetValue(tier);
+                if(val <= 0f){
+                    val = 10f;
+                }
+                grid.addBackTargetValue(u.x, u.y, val);
             }
-            grid.addBackTargetValue(u.x, u.y, val);
-        });
+        }
 
         phase = ScanPhase.COMMIT;
+    }
+
+    /**
+     * Extracts predicted destination for outgoing player combat units only (strictly filtering out
+     * idle garrison units parked inside the player's own core defense perimeter).
+     * Runs inside the existing 0.5s unit loop with zero extra traversals and zero allocations.
+     */
+    private void captureOutgoingPlayerThrust(Unit u, float dps){
+        if(dps < 6f || world == null || state == null || state.teams == null) return;
+        if(u.team != state.rules.defaultTeam) return;
+
+        boolean hasExplicitDest = false;
+        float destX = u.x;
+        float destY = u.y;
+
+        if(u.controller() instanceof CommandAI){
+            CommandAI cmd = (CommandAI)u.controller();
+            if(cmd.attackTarget != null && (!(cmd.attackTarget instanceof Healthc) || ((Healthc)cmd.attackTarget).isValid())){
+                destX = cmd.attackTarget.getX();
+                destY = cmd.attackTarget.getY();
+                hasExplicitDest = true;
+            }else if(cmd.targetBuild != null && cmd.targetBuild.isValid() && cmd.targetBuild.team == aiTeam){
+                destX = cmd.targetBuild.x;
+                destY = cmd.targetBuild.y;
+                hasExplicitDest = true;
+            }else if(cmd.targetPos != null){
+                destX = cmd.targetPos.x;
+                destY = cmd.targetPos.y;
+                hasExplicitDest = true;
+            }else if(cmd.commandQueue != null && cmd.commandQueue.size > 0){
+                arc.math.geom.Position p = cmd.commandQueue.first();
+                if(p != null){
+                    destX = p.getX();
+                    destY = p.getY();
+                    hasExplicitDest = true;
+                }
+            }
+        }
+
+        // Measure distance from player's own cores to filter out idle home defenders
+        float minPlayerCoreDistSq = Float.MAX_VALUE;
+        float minDestToPlayerCoreSq = Float.MAX_VALUE;
+        TeamData playerData = state.teams.get(state.rules.defaultTeam);
+        if(playerData != null && playerData.cores != null && playerData.cores.size > 0){
+            for(int i = 0; i < playerData.cores.size; i++){
+                CoreBlock.CoreBuild c = playerData.cores.get(i);
+                if(c == null || !c.isValid()) continue;
+                float dx = u.x - c.x;
+                float dy = u.y - c.y;
+                float dSq = dx * dx + dy * dy;
+                if(dSq < minPlayerCoreDistSq){
+                    minPlayerCoreDistSq = dSq;
+                }
+                if(hasExplicitDest){
+                    float tdx = destX - c.x;
+                    float tdy = destY - c.y;
+                    float tdSq = tdx * tdx + tdy * tdy;
+                    if(tdSq < minDestToPlayerCoreSq){
+                        minDestToPlayerCoreSq = tdSq;
+                    }
+                }
+            }
+        }
+
+        boolean outsideHomePerimeter = minPlayerCoreDistSq >= 240f * 240f;
+        if(hasExplicitDest){
+            float cdx = destX - u.x;
+            float cdy = destY - u.y;
+            boolean meaningfulMove = (cdx * cdx + cdy * cdy) >= 96f * 96f;
+            boolean destLeavesHome = minDestToPlayerCoreSq >= 270f * 270f;
+            if(!destLeavesHome && !outsideHomePerimeter){
+                // Commanded inside player's own home base (repositioning garrison) -> ignore
+                return;
+            }
+            if(!meaningfulMove && !outsideHomePerimeter){
+                return;
+            }
+        }else{
+            // No CommandAI destination (e.g., player-piloted or free-moving unit): require active advance outside home
+            if(!outsideHomePerimeter) return;
+            float vx = u.vel.x;
+            float vy = u.vel.y;
+            float vSq = vx * vx + vy * vy;
+            if(vSq < 0.35f * 0.35f) return;
+            float invV = 1f / (float)Math.sqrt(vSq);
+            destX = Math.max(0f, Math.min(world.unitWidth(), u.x + vx * invV * 320f));
+            destY = Math.max(0f, Math.min(world.unitHeight(), u.y + vy * invV * 320f));
+        }
+
+        grid.addOutgoingHostileSample(u.x, u.y, destX, destY, dps, u.isFlying());
     }
 
     private void stepCommitAndDecay(){
@@ -656,6 +770,8 @@ public class TacticalWorldScanner{
         grid.decayCasualties(CASUALTY_DECAY_PER_CYCLE);
         grid.decayFriendlyDamage(FRIENDLY_DAMAGE_DECAY_PER_CYCLE);
         grid.decayBuildChurn(BUILD_CHURN_DECAY_PER_CYCLE);
+        grid.decayHotBreaches(0.5f);
+        grid.commitThrustClusters(0.5f);
 
         hostileBuildingLists.clear();
         ownDefenseLists.clear();

@@ -602,7 +602,8 @@ public class TacticalPathSolver{
         int gy = rawGy;
         boolean goalSnapped = false;
         if(!grid.canPass(domain, gx, gy)){
-            if(!findNearestPassable(grid, domain, gx, gy, 3, snapOut)){
+            int goalSnapRadius = domain == TacticalDomain.NAVAL ? 8 : 4;
+            if(!findNearestPassable(grid, domain, gx, gy, goalSnapRadius, snapOut)){
                 return false;
             }
             gx = snapOut[0];
@@ -683,7 +684,7 @@ public class TacticalPathSolver{
                     stepCost += grid.getThreatForDomain(domain, nx, ny) * threatWeight;
                 }
                 if(casualtyWeight > 0f){
-                    stepCost += grid.getCasualty(nx, ny) * casualtyWeight;
+                    stepCost += grid.getEffectiveCasualty(nx, ny, domain) * casualtyWeight;
                 }
                 if(checkBreach && breachWeight > 0f && grid.hasHostileWall(nx, ny)){
                     stepCost += grid.getBreachCost(nx, ny) * breachWeight;

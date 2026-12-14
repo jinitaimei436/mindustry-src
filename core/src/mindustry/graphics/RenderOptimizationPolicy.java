@@ -43,8 +43,10 @@ public final class RenderOptimizationPolicy{
     public static final float AGGRESSIVE_CONVEYOR_ITEM_MIN_SCALE = 0.95f;
 
     /** Bridge arrow & connector detail zoom thresholds (Standard: full vanilla when zoomed in, simplified when zoomed out). */
-    public static final float STANDARD_BRIDGE_ARROW_MIN_SCALE = 1.8f;
-    public static final float AGGRESSIVE_BRIDGE_ARROW_MIN_SCALE = 2.4f;
+    public static final float STANDARD_BRIDGE_ARROW_MIN_SCALE = 1.55f;
+    public static final float STANDARD_BRIDGE_ARROW_FULL_SCALE = 2.05f;
+    public static final float AGGRESSIVE_BRIDGE_ARROW_MIN_SCALE = 2.00f;
+    public static final float AGGRESSIVE_BRIDGE_ARROW_FULL_SCALE = 2.60f;
     public static final float STANDARD_BRIDGE_DETAIL_MIN_SCALE = 1.8f;
     public static final float AGGRESSIVE_BRIDGE_DETAIL_MIN_SCALE = 2.2f;
 
@@ -62,17 +64,29 @@ public final class RenderOptimizationPolicy{
     public static final float STANDARD_POWER_LASER_CAPS_MIN_SCALE = 1.6f;
     public static final float AGGRESSIVE_POWER_LASER_CAPS_MIN_SCALE = 2.2f;
 
-    /** Projector (mend / overdrive) animated line-border zoom thresholds. */
-    public static final float STANDARD_PROJECTOR_LINES_MIN_SCALE = 1.5f;
-    public static final float AGGRESSIVE_PROJECTOR_LINES_MIN_SCALE = 2.2f;
+    /** Projector (mend / overdrive) animated line-border progressive fade zoom bands. */
+    public static final float STANDARD_PROJECTOR_LINES_MIN_SCALE = 1.35f;
+    public static final float STANDARD_PROJECTOR_LINES_FULL_SCALE = 1.85f;
+    public static final float AGGRESSIVE_PROJECTOR_LINES_MIN_SCALE = 1.75f;
+    public static final float AGGRESSIVE_PROJECTOR_LINES_FULL_SCALE = 2.35f;
 
-    /** Light budget constants (static blocks have a lower cap so units/bullets always retain headroom). */
-    public static final int STANDARD_MAX_BLOCK_CIRCLE_LIGHTS = 220;
-    public static final int STANDARD_MAX_CIRCLE_LIGHTS = 320;
-    public static final int STANDARD_IMPORTANT_CIRCLE_LIGHTS_CAP = 420;
-    public static final int AGGRESSIVE_MAX_BLOCK_CIRCLE_LIGHTS = 56;
-    public static final int AGGRESSIVE_MAX_CIRCLE_LIGHTS = 96;
-    public static final int AGGRESSIVE_IMPORTANT_CIRCLE_LIGHTS_CAP = 144;
+    /**
+     * Progressive screen-space radius fade bands (in logical dp) for small static block/environment lights.
+     * Lights fade smoothly from 1.0 -> 0.0 as zoom pulls out rather than popping off or flickering by QuadTree order.
+     * Large/important lights (>= IMPORTANT_LIGHT_MIN_RADIUS) and dynamic unit/bullet lights are never faded.
+     */
+    public static final float STANDARD_LIGHT_FADE_END_PX = 16f;
+    public static final float STANDARD_LIGHT_FADE_START_PX = 44f;
+    public static final float AGGRESSIVE_LIGHT_FADE_END_PX = 38f;
+    public static final float AGGRESSIVE_LIGHT_FADE_START_PX = 88f;
+
+    /** High runaway emergency ceilings only (prevents QuadTree-order quadrant blackouts during normal play). */
+    public static final int STANDARD_MAX_BLOCK_CIRCLE_LIGHTS = 2048;
+    public static final int STANDARD_MAX_CIRCLE_LIGHTS = 2560;
+    public static final int STANDARD_IMPORTANT_CIRCLE_LIGHTS_CAP = 3072;
+    public static final int AGGRESSIVE_MAX_BLOCK_CIRCLE_LIGHTS = 1024;
+    public static final int AGGRESSIVE_MAX_CIRCLE_LIGHTS = 1408;
+    public static final int AGGRESSIVE_IMPORTANT_CIRCLE_LIGHTS_CAP = 1792;
     public static final float IMPORTANT_LIGHT_MIN_RADIUS = 90f;
     public static final float IMPORTANT_LIGHT_MIN_OPACITY = 0.45f;
     public static final float AGGRESSIVE_SMALL_LIGHT_MAX_RADIUS = 65f;
@@ -173,9 +187,18 @@ public final class RenderOptimizationPolicy{
         return !highDensity && zoomScale >= AGGRESSIVE_CONVEYOR_ITEM_MIN_SCALE;
     }
 
+    /** Smoothstep helper in [0, 1] for gradual visual fade bands without abrupt popping. */
+    public static float smoothStep(float value, float edge0, float edge1){
+        if(edge1 <= edge0) return value >= edge1 ? 1f : 0f;
+        float t = (value - edge0) / (edge1 - edge0);
+        if(t <= 0f) return 0f;
+        if(t >= 1f) return 1f;
+        return t * t * (3f - 2f * t);
+    }
+
     public static boolean shouldDrawPowerLasers(int mode, boolean lod2, boolean highDensity){
         if(clampMode(mode) != MODE_AGGRESSIVE) return true;
-        return lod2 && !highDensity;
+        return lod2;
     }
 
     public static boolean shouldDrawPowerLaserCaps(int mode, float zoomScale, boolean highDensity){
@@ -187,7 +210,7 @@ public final class RenderOptimizationPolicy{
 
     public static boolean shouldDrawBridgeSpan(int mode, boolean lod2, boolean highDensity){
         if(clampMode(mode) != MODE_AGGRESSIVE) return true;
-        return lod2 && !highDensity;
+        return lod2;
     }
 
     public static boolean shouldDrawBridgeEndCaps(int mode, float zoomScale, boolean highDensity){
@@ -197,42 +220,70 @@ public final class RenderOptimizationPolicy{
         return !highDensity && zoomScale >= AGGRESSIVE_BRIDGE_DETAIL_MIN_SCALE;
     }
 
-    public static boolean shouldDrawBridgeArrows(int mode, float zoomScale, boolean lod1, boolean highDensity){
+    /** Progressive alpha multiplier for bridge flow arrows (fades smoothly instead of popping). */
+    public static float getBridgeArrowAlpha(int mode, float zoomScale, float lodAlpha1){
+        if(lodAlpha1 <= 0f) return 0f;
         int m = clampMode(mode);
-        if(m == MODE_OFF) return lod1;
-        if(m == MODE_STANDARD) return lod1 && zoomScale >= STANDARD_BRIDGE_ARROW_MIN_SCALE;
-        return lod1 && !highDensity && zoomScale >= AGGRESSIVE_BRIDGE_ARROW_MIN_SCALE;
+        if(m == MODE_OFF) return lodAlpha1;
+        if(m == MODE_STANDARD){
+            return lodAlpha1 * smoothStep(zoomScale, STANDARD_BRIDGE_ARROW_MIN_SCALE, STANDARD_BRIDGE_ARROW_FULL_SCALE);
+        }
+        return lodAlpha1 * smoothStep(zoomScale, AGGRESSIVE_BRIDGE_ARROW_MIN_SCALE, AGGRESSIVE_BRIDGE_ARROW_FULL_SCALE);
+    }
+
+    public static boolean shouldDrawBridgeArrows(int mode, float zoomScale, boolean lod1, boolean highDensity){
+        if(!lod1) return false;
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return true;
+        return getBridgeArrowAlpha(m, zoomScale, 1f) >= (1f / 255f);
     }
 
     public static boolean shouldDrawProjectorOverlay(int mode, boolean lod2, boolean highDensity){
-        if(clampMode(mode) != MODE_AGGRESSIVE) return lod2;
-        return lod2 && !highDensity;
+        // Relies on smooth Lod.alpha2 fade (Aggressive already tightens Lod.threshold2) so panning never pops glows.
+        return lod2;
+    }
+
+    /** Progressive alpha multiplier for mend/overdrive projector animated fluorescent squares. */
+    public static float getProjectorLineAlpha(int mode, float zoomScale, float lodAlpha2){
+        if(lodAlpha2 <= 0f) return 0f;
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return lodAlpha2;
+        if(m == MODE_STANDARD){
+            return lodAlpha2 * smoothStep(zoomScale, STANDARD_PROJECTOR_LINES_MIN_SCALE, STANDARD_PROJECTOR_LINES_FULL_SCALE);
+        }
+        return lodAlpha2 * smoothStep(zoomScale, AGGRESSIVE_PROJECTOR_LINES_MIN_SCALE, AGGRESSIVE_PROJECTOR_LINES_FULL_SCALE);
     }
 
     public static boolean shouldDrawProjectorLines(int mode, float zoomScale, boolean lod2, boolean highDensity){
+        if(!lod2) return false;
         int m = clampMode(mode);
-        if(m == MODE_OFF) return lod2;
-        if(m == MODE_STANDARD) return lod2 && zoomScale >= STANDARD_PROJECTOR_LINES_MIN_SCALE;
-        return lod2 && !highDensity && zoomScale >= AGGRESSIVE_PROJECTOR_LINES_MIN_SCALE;
+        if(m == MODE_OFF) return true;
+        return getProjectorLineAlpha(m, zoomScale, 1f) >= (1f / 255f);
+    }
+
+    /** Progressive alpha multiplier for additive DrawGlowRegion layers in Aggressive mode before DrawMulti collapse. */
+    public static float getGlowRegionAlpha(int mode, float lodAlpha2){
+        if(clampMode(mode) != MODE_AGGRESSIVE) return 1f;
+        return lodAlpha2 <= 0f ? 0f : (lodAlpha2 >= 1f ? 1f : lodAlpha2);
     }
 
     public static boolean shouldDrawBlockStatus(int mode, boolean lod2, boolean highDensity){
-        if(clampMode(mode) != MODE_AGGRESSIVE) return lod2;
-        return lod2 && !highDensity;
+        return lod2;
     }
 
     /**
      * Whether multi-drawer non-turret blocks may collapse into a single fullIcon draw.
      * Callers MUST still preserve BaseTurret (barrels/rotation) even when this returns true.
+     * Triggered strictly by zoom (!lod2) so glows fade smoothly first and panning never snaps blocks.
      */
     public static boolean shouldSimplifyMultiDraw(int mode, boolean lod2, boolean highDensity){
         if(clampMode(mode) != MODE_AGGRESSIVE) return false;
-        return !lod2 || highDensity;
+        return !lod2;
     }
 
     public static boolean shouldDrawBlockCracks(int mode, boolean lod2, boolean highDensity){
         if(clampMode(mode) != MODE_AGGRESSIVE) return true;
-        return lod2 && !highDensity;
+        return lod2;
     }
 
     /**
@@ -282,38 +333,68 @@ public final class RenderOptimizationPolicy{
         return segMaxX >= minX && segMinX <= maxX && segMaxY >= minY && segMinY <= maxY;
     }
 
+    /**
+     * Computes a smooth, camera-pan-invariant opacity multiplier in [0, 1] for a circle light.
+     * <ul>
+     *   <li>Dynamic unit/bullet/explosion lights and large important lights ({@code radius >= 90}) always keep 1.0.</li>
+     *   <li>Small static block/environment lights fade progressively by screen-space radius ({@code radius * zoomScale})
+     *       as zoom pulls out, reaching 0.0 smoothly before being skipped—eliminating both QuadTree-order shadow/light
+     *       flickering on pan and abrupt glow pop-off on zoom.</li>
+     * </ul>
+     */
+    public static float getCircleLightOpacityScale(
+        int mode,
+        float radius,
+        float opacity,
+        int acceptedCount,
+        float zoomScale,
+        boolean isStaticBlockPass
+    ){
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return 1f;
+        if(radius <= 0.001f || opacity <= 0.001f) return 0f;
+
+        boolean important = radius >= IMPORTANT_LIGHT_MIN_RADIUS && opacity >= IMPORTANT_LIGHT_MIN_OPACITY;
+        int limit;
+        if(m == MODE_STANDARD){
+            limit = isStaticBlockPass
+                ? (important ? STANDARD_MAX_CIRCLE_LIGHTS : STANDARD_MAX_BLOCK_CIRCLE_LIGHTS)
+                : (important ? STANDARD_IMPORTANT_CIRCLE_LIGHTS_CAP : STANDARD_MAX_CIRCLE_LIGHTS);
+        }else{
+            limit = isStaticBlockPass
+                ? (important ? AGGRESSIVE_MAX_CIRCLE_LIGHTS : AGGRESSIVE_MAX_BLOCK_CIRCLE_LIGHTS)
+                : (important ? AGGRESSIVE_IMPORTANT_CIRCLE_LIGHTS_CAP : AGGRESSIVE_MAX_CIRCLE_LIGHTS);
+        }
+        if(acceptedCount >= limit){
+            return 0f;
+        }
+
+        // Dynamic entities (units/bullets/explosions) and large landmarks (cores/reactors/illuminators) never fade.
+        if(!isStaticBlockPass || radius >= IMPORTANT_LIGHT_MIN_RADIUS){
+            return 1f;
+        }
+
+        float screenRadius = radius * (zoomScale > 0f ? zoomScale : 0f);
+        if(m == MODE_STANDARD){
+            return smoothStep(screenRadius, STANDARD_LIGHT_FADE_END_PX, STANDARD_LIGHT_FADE_START_PX);
+        }
+        return smoothStep(screenRadius, AGGRESSIVE_LIGHT_FADE_END_PX, AGGRESSIVE_LIGHT_FADE_START_PX);
+    }
+
     public static boolean shouldAcceptCircleLight(int mode, float radius, float opacity, int acceptedCount, boolean lod2, boolean highDensity){
         return shouldAcceptCircleLight(mode, radius, opacity, acceptedCount, lod2, highDensity, false);
     }
 
     /**
-     * Evaluates whether a circle light should be queued this frame after passing viewport clipping.
-     * Static block lights have a lower cap so dynamic unit/bullet lights retain guaranteed headroom,
-     * and large/bright lights receive an extra reserve so cores and major explosions stay visible.
+     * Backward-compatible boolean predicate backed by {@link #getCircleLightOpacityScale}.
      */
     public static boolean shouldAcceptCircleLight(int mode, float radius, float opacity, int acceptedCount, boolean lod2, boolean highDensity, boolean isStaticBlockPass){
         int m = clampMode(mode);
         if(m == MODE_OFF) return true;
-        if(radius <= 0.001f || opacity <= 0.001f) return false;
-
-        boolean important = radius >= IMPORTANT_LIGHT_MIN_RADIUS && opacity >= IMPORTANT_LIGHT_MIN_OPACITY;
-
-        if(m == MODE_STANDARD){
-            int limit = isStaticBlockPass
-                ? (important ? STANDARD_MAX_CIRCLE_LIGHTS : STANDARD_MAX_BLOCK_CIRCLE_LIGHTS)
-                : (important ? STANDARD_IMPORTANT_CIRCLE_LIGHTS_CAP : STANDARD_MAX_CIRCLE_LIGHTS);
-            return acceptedCount < limit;
-        }
-
-        // Aggressive mode: skip small decorative static block lights when zoomed out or in high-density combat,
-        // while keeping dynamic unit/bullet lights visible.
-        if(isStaticBlockPass && radius <= AGGRESSIVE_SMALL_LIGHT_MAX_RADIUS && (!lod2 || highDensity)){
-            return false;
-        }
-        int limit = isStaticBlockPass
-            ? (important ? AGGRESSIVE_MAX_CIRCLE_LIGHTS : AGGRESSIVE_MAX_BLOCK_CIRCLE_LIGHTS)
-            : (important ? AGGRESSIVE_IMPORTANT_CIRCLE_LIGHTS_CAP : AGGRESSIVE_MAX_CIRCLE_LIGHTS);
-        return acceptedCount < limit;
+        float fallbackScale = lod2
+            ? (m == MODE_AGGRESSIVE ? AGGRESSIVE_LOD_THRESHOLD_2 + 0.5f : VANILLA_LOD_THRESHOLD_2 + 0.5f)
+            : (m == MODE_AGGRESSIVE ? AGGRESSIVE_LOD_THRESHOLD_2 * 0.45f : VANILLA_LOD_THRESHOLD_2 * 0.45f);
+        return getCircleLightOpacityScale(m, radius, opacity, acceptedCount, fallbackScale, isStaticBlockPass) >= (1f / 255f);
     }
 
     /**

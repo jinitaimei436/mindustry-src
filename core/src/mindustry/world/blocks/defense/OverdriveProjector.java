@@ -8,6 +8,7 @@ import arc.math.geom.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.logic.*;
@@ -83,6 +84,8 @@ public class OverdriveProjector extends Block{
 
     public class OverdriveBuild extends Building implements Ranged{
         public float heat, charge = Mathf.random(reload), phaseHeat, smoothEfficiency, useProgress;
+        private transient int overdriveBackoff;
+        private transient float lastOverdriveEff = -1f;
 
         @Override
         public float range(){
@@ -92,6 +95,40 @@ public class OverdriveProjector extends Block{
         @Override
         public void drawLight(){
             Drawf.light(x, y, lightRadius * smoothEfficiency, baseColor, 0.7f * smoothEfficiency);
+        }
+
+        @Override
+        public boolean tryFastBackoffTick(){
+            if(overdriveBackoff <= 0) return false;
+            boolean optionalStable = block.optionalConsumers.length == 0
+                || (block.optionalConsumers.length == 1
+                    && block.optionalConsumers[0] instanceof ConsumeItems ci
+                    && ci.multiplier == Consume.defaultMultiplier
+                    && !consumeTriggerValid()
+                    && (items == null || items.total() == 0));
+            if(LogicOptimizer.isEnabled()
+                && enabled
+                && !cheating()
+                && block.updateConsumers.length == 0
+                && block.nonOptionalConsumers.length == 1
+                && block.nonOptionalConsumers[0] == block.consPower
+                && optionalStable
+                && power != null
+                && power.status == lastOverdriveEff
+                && efficiency == lastOverdriveEff
+                && optionalEfficiency <= 0f){
+                float nextCharge = charge + heat * Time.delta;
+                float nextUseProgress = efficiency > 0f ? useProgress + delta() : useProgress;
+                if(nextCharge < reload && nextUseProgress < useTime){
+                    charge = nextCharge;
+                    useProgress = nextUseProgress;
+                    overdriveBackoff--;
+                    LogicOptimizer.recordBackoffSkip();
+                    return true;
+                }
+            }
+            overdriveBackoff = 0;
+            return false;
         }
 
         @Override
@@ -118,6 +155,15 @@ public class OverdriveProjector extends Block{
             if(useProgress >= useTime){
                 consume();
                 useProgress %= useTime;
+            }
+
+            int backoff = LogicOptimizer.getSteadyProjectorBackoffFrames();
+            if(backoff > 0 && optionalEfficiency <= 0f && (!hasBoost || phaseHeat <= 0.001f) && charge < reload && useProgress < useTime){
+                float targetHeat = efficiency > 0f ? 1f : 0f;
+                if(Math.abs(smoothEfficiency - efficiency) <= 0.001f && Math.abs(heat - targetHeat) <= 0.001f){
+                    overdriveBackoff = backoff;
+                    lastOverdriveEff = efficiency;
+                }
             }
         }
 
@@ -154,9 +200,10 @@ public class OverdriveProjector extends Block{
             Draw.alpha(heat * Mathf.absin(Time.time, 50f / Mathf.PI2, 1f) * 0.5f * Lod.alpha2);
             Draw.rect(topRegion, x, y);
 
-            if(RenderOptimizer.shouldDrawProjectorLines()){
+            float lineAlpha = RenderOptimizer.getProjectorLineAlpha();
+            if(lineAlpha >= 1f / 255f){
                 float f = 1f - (Time.time / 100f) % 1f;
-                Draw.alpha(Lod.alpha2);
+                Draw.alpha(lineAlpha);
                 Lines.stroke((2f * f + 0.1f) * heat);
 
                 float r = Math.max(0f, Mathf.clamp(2f - f * 2f) * size * tilesize / 2f - f - 0.2f), w = Mathf.clamp(0.5f - f) * size * tilesize;
@@ -186,6 +233,8 @@ public class OverdriveProjector extends Block{
             super.read(read, revision);
             heat = read.f();
             phaseHeat = read.f();
+            overdriveBackoff = 0;
+            lastOverdriveEff = -1f;
         }
     }
 }

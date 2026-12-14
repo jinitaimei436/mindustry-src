@@ -22,17 +22,17 @@ Mindustry（Java）fork 的**纯代码镜像**：只有 `core/src` 和 `tests/sr
 |---|---|---|
 | 渲染/逻辑双轨性能优化与热路径重构（v5.1） | `graphics/RenderOptimizationPolicy`+`RenderOptimizer`、`core/LogicOptimizationPolicy`+`LogicOptimizer`、`world/blocks/BuildingHotspotHelper`、`core/PerfDetailProfiler`+`ui/fragments/PerformanceFragment` | 图形设渲染优化（默认普通：拉远隐藏桥箭头/简化桥线电线，激进进一步减批），游戏设逻辑优化（默认关闭：确定性退避休眠、联机最高档仲裁）；海啸零火短路/桥校验缓存/卸载器免排序默认生效；已移除负收益多核快照与独立 `StateOptimizer` |
 | 轻量后台异步池（v5.1） | `core/parallel/`（`ParallelConfigPolicy`、`ParallelExecutorEngine`、`ParallelFrameScheduler`） | 0~2 线程无快照后台异步池（带自动熔断），仅透明服务于 1 秒全球战略求解与实验性战术 AI；原 `core/src/multicore_plan/` 为历史规划，切勿重引入每帧快照多核 |
-| 战术 AI（v4.6，M1~M4 + 性能优化 + Dev 可视化） | `ai/tactical/` 下 14 个类：`TacticalAIControllerHub`、`TacticalFieldGrid`+`TacticalWorldScanner`、`TacticalPathSolver`、`EnemyTheaterCommander`+`EnemySquad`+`TacticalStrategyPolicy`、`TacticalUnitAI`+`TacticalUnitProfile`+`TacticalMicroPolicy`+`TacticalFocusFireSelector`+`TacticalDomain`、`TacticalDoctrinePolicy`、`TacticalAIDebugRenderer`（配套 `ui/fragments/TacticalAIDebugFragment`） | 规则开关 `Rules.experimentalTacticalAi` 默认关闭；星球难度界面含条件展开的“敌方变换战术提示”；设置→Dev 含“可视化敌方实验性ai逻辑” |
+| 战术 AI（v2.0 升级版，全 4 层 + 五职能/动态重组/敌情预判/Dev 可视化） | `ai/tactical/` 下 14 个类：`TacticalAIControllerHub`、`TacticalFieldGrid`+`TacticalWorldScanner`、`TacticalPathSolver`、`EnemyTheaterCommander`+`EnemySquad`+`TacticalStrategyPolicy`、`TacticalUnitAI`+`TacticalUnitProfile`+`TacticalMicroPolicy`+`TacticalFocusFireSelector`+`TacticalDomain`、`TacticalDoctrinePolicy`、`TacticalAIDebugRenderer`（配套 `ui/fragments/TacticalAIDebugFragment`） | 规则开关 `Rules.experimentalTacticalAi` 默认关闭；在 v1 底座上融合 4 学说强差异化、五类编队职能（主力/拉扯/斩首/骚扰/救护）、交战锁动态重组、2 秒延迟出击预判与拦截、热破口共享与智能撤退、T3~T5 残血轮换与炮台白嫖；设置→Dev 含极简升级版“可视化敌方实验性ai逻辑” |
 | 区块传送带 | `game/logistics/SectorConveyorManager`、`SectorConveyorMath`、`world/blocks/distribution/SectorConveyorPort`、`game/strategy/CrossSectorConveyorExtension` | 跨区块物流 |
 | 全局战略 | `game/strategy/GlobalStrategyManager` | 远程档案、跨行星 |
 | 电力枢纽 | `world/blocks/power/SurgeSectorPowerHub` | 注意在 `world/blocks/power/`，不是 `power/` |
 | 兵员发射台 | `world/blocks/campaign/TroopLaunchPad` | 空投/增援 |
-| 对应测试 | `tests/src/test/java/mindustry/core/LogicOptimizationPolicyTests`、`graphics/RenderOptimizationPolicyTests`、`world/blocks/BuildingHotspotHelperTests`、`core/parallel/ParallelConfigPolicyTests`、`ai/tactical/TacticalAIM1~M4Tests` 等共 20 个单测 | 改动后优先跑 |
+| 对应测试 | `tests/src/test/java/mindustry/core/LogicOptimizationPolicyTests`、`graphics/RenderOptimizationPolicyTests`、`world/blocks/BuildingHotspotHelperTests`、`core/parallel/ParallelConfigPolicyTests`、`ai/tactical/TacticalAIM1~M4Tests`+`TacticalAIV2Stage1Tests` 等共 21 个单测 | 改动后优先跑 |
 
 ## 4. 进行中的工作与状态说明（不是 bug，别顺手"修好"）
 
-- **v5.1 性能优化（四阶段全部完工，待真机测速验收）**：负收益多核与独立状态优化已移除；建筑默认零副作用修复、逻辑确定性退避、渲染 `Draw.flush()` 分级减批均已完工并通过纯 Java 单测与下游编译修复，当前待真机（禁用 DEV 模组）验收。
-- **战术 AI（v4.6，M1~M4 + 性能/可视化完善）**：全部 4 层（感知、寻路、战区司令部、单兵微操与反可预见性学说）均已完成并默认由 `Rules.experimentalTacticalAi` 开关控制，纯 Java 核心单测（M2/M3/M4 共 18 项）已实测通过。改它之前先确认自己在哪一层，不要跨层重写。
+- **v5.1 性能优化（四阶段全部完工，待真机测速验收）**：负收益多核与独立状态优化已移除；建筑默认零副作用修复、逻辑确定性退避、渲染 `Draw.flush()` 分级减批与光源抗闪烁/小荧光渐进淡出均已完工并通过纯 Java 单测与下游编译修复，当前待真机（禁用 DEV 模组）验收。
+- **战术 AI（v5.5 · v2.0 全部 5 阶段 + 陆海防卡墙与性能精修完工，待真机对战验收）**：在 v1 四层框架上无缝融合了五类编队职能、交战锁动态重组与热补员、四维智能撤退与破口冲核豁免、2 秒延迟玩家出击预判与拦截、T3~T5 残血轮换/炮台射程白嫖/背火智能维修、四连通粗地形与陆海三级强脱困寻路，以及简洁升级版 Dev 调试可视化；纯 Java 核心单测（M2/M3/M4/V2 共 30 项）已全部通过。改它之前先确认自己在哪一层，不要跨层重写。
 - **开发工具**：`mod/DevToolsModBundler.java` 把调试模组以 Base64 内嵌，首启释放到 mods 目录，
   `Mods.load()` 里有一处 `[DEV_ONLY]` 调用。该文件头列了发布前删除清单（连根目录
   `_DEV_ONLY_DELETE_BEFORE_RELEASE/`）。**开发期不要动，发布前才删**。
@@ -67,7 +67,7 @@ BuildingComp.java 75K · ControlPathfinder.java 68K
 
 | 文档 | 状态 |
 |---|---|
-| `docs/AI交接文档_v5.1.md` | **当前权威**（对应 `v5.1` 完整现状、四阶段优化与交接事项，接手必读） |
+| `docs/AI交接文档_v5.5.md` | **当前权威**（对应 `v5.5` 完整现状、战术 AI v2.0 与性能优化交接事项，接手必读） |
 | `core/src/multicore_plan/README.md` | **历史规划**（v5.1 已实测验证并下线负收益多核模块，仅留档参考） |
 | `docs/archive/v3.2版本速率一览图表.md` | 已过时，仅数值参考 |
 | `docs/archive/INDEX.md` | 归档说明 |

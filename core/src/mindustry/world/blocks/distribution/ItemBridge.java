@@ -235,6 +235,7 @@ public class ItemBridge extends Block{
         protected transient int bridgeBackoff;
         protected transient boolean transportBlockedThisTick;
         protected transient float lastBackoffEfficiency = -1f;
+        protected transient float lastBackoffPowerStatus = -1f;
 
         public void wakeBridge(){
             bridgeBackoff = 0;
@@ -268,6 +269,7 @@ public class ItemBridge extends Block{
             cachedIncomingTile = null;
             cachedIncomingTeam = null;
             bridgeBackoff = 0;
+            lastBackoffPowerStatus = -1f;
         }
 
         protected @Nullable Tile resolveValidLink(){
@@ -526,6 +528,10 @@ public class ItemBridge extends Block{
             return !wasMoved && !moved && timeSpeed == 0f && (!hadValidLink || warmup == efficiency);
         }
 
+        protected boolean isBridgeEmptyForBackoff(int afterItems, float afterLiquid){
+            return hasItems && afterItems == 0;
+        }
+
         protected boolean canEnterBridgeBackoff(int beforeItems, int afterItems, float beforeLiquid, float afterLiquid){
             if(!isBridgeSteadyForBackoff()) return false;
             if(!hasItems) return false;
@@ -536,25 +542,50 @@ public class ItemBridge extends Block{
         }
 
         @Override
-        public void updateTile(){
-            if(bridgeBackoff > 0){
-                boolean linkStillIntact = !hadValidLink || (
-                    cachedLinkTile != null && cachedLinkBuild != null
+        public boolean tryFastBackoffTick(){
+            if(bridgeBackoff <= 0) return false;
+            boolean linkStillIntact;
+            if(hadValidLink){
+                linkStillIntact = cachedLinkTile != null && cachedLinkBuild != null
                     && cachedLinkTile.build == cachedLinkBuild
                     && cachedLinkBuild.team == team
-                    && tile != null && cachedLinkBuild.link != tile.pos()
-                );
-                if(LogicOptimizer.isEnabled() && link == cachedLinkPos && tile == cachedSelfTile && team == cachedSelfTeam && efficiency == lastBackoffEfficiency && linkStillIntact){
-                    if(hadValidLink && hasItems && items != null && items.total() > 0 && transportTime > 0f){
-                        transportCounter = Math.min(transportCounter + edelta(), transportTime);
-                    }
-                    bridgeBackoff--;
-                    LogicOptimizer.recordBackoffSkip();
-                    return;
-                }
-                bridgeBackoff = 0;
+                    && tile != null && cachedLinkBuild.link != tile.pos();
+            }else if(link != -1){
+                Tile other = world.tile(link);
+                linkStillIntact = other == null || other.build == null || other.build.block != block || other.build.team != team;
+            }else{
+                linkStillIntact = true;
             }
+            boolean consumersStable = !block.hasConsumers || (
+                block.updateConsumers.length == 0
+                && block.optionalConsumers.length == 0
+                && block.nonOptionalConsumers.length == 1
+                && block.nonOptionalConsumers[0] == block.consPower
+                && power != null
+                && power.status == lastBackoffPowerStatus
+            );
+            if(LogicOptimizer.isEnabled()
+                && enabled
+                && !cheating()
+                && consumersStable
+                && link == cachedLinkPos
+                && tile == cachedSelfTile
+                && team == cachedSelfTeam
+                && efficiency == lastBackoffEfficiency
+                && linkStillIntact){
+                if(hadValidLink && hasItems && items != null && items.total() > 0 && transportTime > 0f){
+                    transportCounter = Math.min(transportCounter + edelta(), transportTime);
+                }
+                bridgeBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
+            }
+            bridgeBackoff = 0;
+            return false;
+        }
 
+        @Override
+        public void updateTile(){
             if(timer(timerCheckMoved, 30f)){
                 wasMoved = moved;
                 moved = false;
@@ -606,10 +637,15 @@ public class ItemBridge extends Block{
                 wakeUpstreamBridges();
             }
 
-            int backoff = LogicOptimizer.getIdleBridgeBackoffFrames();
-            if(backoff > 0 && canEnterBridgeBackoff(beforeItems, afterItems, beforeLiquid, afterLiquid)){
-                bridgeBackoff = backoff;
-                lastBackoffEfficiency = efficiency;
+            if(canEnterBridgeBackoff(beforeItems, afterItems, beforeLiquid, afterLiquid)){
+                int backoff = isBridgeEmptyForBackoff(afterItems, afterLiquid)
+                    ? LogicOptimizer.getEmptyBridgeBackoffFrames()
+                    : LogicOptimizer.getIdleBridgeBackoffFrames();
+                if(backoff > 0){
+                    bridgeBackoff = backoff;
+                    lastBackoffEfficiency = efficiency;
+                    lastBackoffPowerStatus = power != null ? power.status : 1f;
+                }
             }
         }
 
@@ -707,11 +743,12 @@ public class ItemBridge extends Block{
 
             Draw.color();
 
-            if(RenderOptimizer.shouldDrawBridgeArrows()){
+            float arrowAlpha = RenderOptimizer.getBridgeArrowAlpha();
+            if(arrowAlpha >= 1f / 255f){
                 int arrows = (int)(dist * tilesize / arrowSpacing), dx = Geometry.d4x(i), dy = Geometry.d4y(i);
 
                 for(int a = 0; a < arrows; a++){
-                    Draw.alpha(Mathf.absin(a - time / arrowTimeScl, arrowPeriod, 1f) * warmup * Renderer.bridgeOpacity * Lod.alpha1);
+                    Draw.alpha(Mathf.absin(a - time / arrowTimeScl, arrowPeriod, 1f) * warmup * Renderer.bridgeOpacity * arrowAlpha);
                     Draw.rect(arrowRegion,
                     x + dx * (tilesize / 2f + a * arrowSpacing + arrowOffset),
                     y + dy * (tilesize / 2f + a * arrowSpacing + arrowOffset),

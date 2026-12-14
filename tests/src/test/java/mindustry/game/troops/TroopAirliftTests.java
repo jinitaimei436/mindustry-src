@@ -21,7 +21,7 @@ public class TroopAirliftTests{
 
     @Test
     void versionForkTagIsV39(){
-        assertEquals("v5.1", Version.forkVersion);
+        assertEquals("v5.5", Version.forkVersion);
     }
 
     @Test

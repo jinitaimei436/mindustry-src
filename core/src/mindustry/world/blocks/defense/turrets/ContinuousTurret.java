@@ -83,6 +83,11 @@ public class ContinuousTurret extends Turret{
         }
 
         @Override
+        protected boolean canContinueIdleBackoff(){
+            return false;
+        }
+
+        @Override
         public void updateTile(){
             super.updateTile();
 

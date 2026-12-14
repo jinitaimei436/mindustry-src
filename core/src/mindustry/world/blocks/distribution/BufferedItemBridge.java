@@ -51,6 +51,11 @@ public class BufferedItemBridge extends ItemBridge{
         }
 
         @Override
+        protected boolean isBridgeEmptyForBackoff(int afterItems, float afterLiquid){
+            return buffer.isEmpty() && afterItems == 0;
+        }
+
+        @Override
         protected boolean canEnterBridgeBackoff(int beforeItems, int afterItems, float beforeLiquid, float afterLiquid){
             if(!isBridgeSteadyForBackoff()) return false;
             if(!hadValidLink){

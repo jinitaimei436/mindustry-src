@@ -74,6 +74,19 @@ public class EnemySquad{
     /** Fallback offset cycling through hostile cores when a non-air squad stalls on an unreachable core. */
     public int targetCoreFallbackIndex = 0;
 
+    // v2 tactical archetype, combat lock, effective-HP attrition, momentum, and support/intercept tracking
+    public TacticalArchetype archetype = TacticalArchetype.MAIN_PUSH;
+    public boolean combatLocked = false;
+    public boolean committingCoreRush = false;
+    public float recentKillMomentumSec = 0f;
+    public float secondsSinceLastDamage = 99f;
+    public float currentEffectiveHp = 0f;
+    public float peakEffectiveHp = 0f;
+    public int woundedRotatingCount = 0;
+    public int assignedRepairSquadId = -1;
+    public float interceptTargetX = 0f;
+    public float interceptTargetY = 0f;
+
     // Reusable Layer 2 path output & candidate buffer for breach hysteresis (zero allocations)
     public final TacticalPathResult path = new TacticalPathResult();
     private final TacticalPathResult candidatePath = new TacticalPathResult();
@@ -150,17 +163,61 @@ public class EnemySquad{
             return false;
         }
 
-        // Allow support escorts (healers/shielders, including flying supports) to join ASSAULT squads
-        if(profile.isSupportEscort && role == SquadRole.ASSAULT){
-            int maxSupports = Math.max(2, (members.size + 1) / 3);
-            if(supportMemberCount < maxSupports){
-                return true;
+        // Allow same-domain or flying support escorts (healers/shielders) to join frontline/triage squads
+        // (never mix ground/naval supports into incompatible terrain domains where they stall against shores/walls)
+        if(profile.isSupportEscort && (profile.domain == domain || profile.domain == TacticalDomain.AIR)){
+            if(archetype == TacticalArchetype.FIELD_REPAIR){
+                return members.size < Math.max(3, Math.min(6, budget.maxUnits));
+            }
+            if(role == SquadRole.ASSAULT
+                || archetype == TacticalArchetype.MAIN_PUSH
+                || archetype == TacticalArchetype.DECAPITATE){
+                float share = archetype != null ? archetype.supportShareRatio : 0.30f;
+                int maxSupports = Math.max(2, Math.round((members.size + 1) * share + 0.5f));
+                if(supportMemberCount < maxSupports){
+                    return true;
+                }
             }
         }
 
+        if(archetype == TacticalArchetype.FIELD_REPAIR && !profile.isSupportEscort){
+            return false;
+        }
         if(candidateRole != role) return false;
         if(profile.domain != domain) return false;
         return candidateBracket == tierBracket;
+    }
+
+    /**
+     * One-way hot-reinforcement acceptance: folds nearby newly spawned/unassigned units directly into
+     * an active under-strength offensive squad without ever splitting or interrupting its active route.
+     */
+    public boolean canHotReinforceAccept(
+        TacticalUnitProfile profile,
+        SquadRole candidateRole,
+        TierBracket candidateBracket,
+        SquadBudget budget,
+        float unitX,
+        float unitY
+    ){
+        if(profile == null || budget == null) return false;
+        if(archetype == TacticalArchetype.FIELD_REPAIR){
+            return false;
+        }
+        float share = archetype != null ? archetype.supportShareRatio : 0.30f;
+        boolean supportDomainOk = (profile.domain == domain || profile.domain == TacticalDomain.AIR);
+        boolean compatibleSupport = profile.isSupportEscort
+            && supportDomainOk
+            && (role == SquadRole.ASSAULT || archetype == TacticalArchetype.MAIN_PUSH || archetype == TacticalArchetype.DECAPITATE)
+            && supportMemberCount < Math.max(2, Math.round((members.size + 1) * share + 0.5f));
+        boolean compatibleRole = compatibleSupport || (candidateRole == role && candidateBracket == tierBracket);
+        boolean sameDomain = (profile.domain == domain) || (compatibleSupport && profile.domain == TacticalDomain.AIR);
+        float dx = unitX - centroidX;
+        float dy = unitY - centroidY;
+        float dist = (float)Math.sqrt(dx * dx + dy * dy);
+        return TacticalStrategyPolicy.canHotReinforceSquad(
+            state, sameDomain, compatibleRole, members.size, budget.maxUnits, dist, getEffectiveHpRatio()
+        );
     }
 
     /** Adds a unit to this squad and binds its TacticalUnitAI metadata. */
@@ -176,6 +233,16 @@ public class EnemySquad{
         currentCombatPower += power;
         if(currentCombatPower > peakCombatPower){
             peakCombatPower = currentCombatPower;
+        }
+        float unitEffHp = Math.max(0f, unit.health) + Math.max(0f, unit.shield);
+        currentEffectiveHp += unitEffHp;
+        if(currentEffectiveHp > peakEffectiveHp){
+            peakEffectiveHp = currentEffectiveHp;
+        }
+        if(ai.profile.isSupportEscort){
+            supportMemberCount++;
+        }else{
+            combatMemberCount++;
         }
         if(members.size == 1){
             centroidX = unit.x;
@@ -203,13 +270,18 @@ public class EnemySquad{
      * @return number of living members remaining.
      */
     public int pruneAndRecalculate(float dtSec){
+        float prevPower = currentCombatPower;
+        float prevEffHp = currentEffectiveHp;
+
         float sumX = 0f;
         float sumY = 0f;
         float powerSum = 0f;
+        float effHpSum = 0f;
         float minSpeed = Float.MAX_VALUE;
         float maxRange = 64f;
         int combatCount = 0;
         int supportCount = 0;
+        int rotatingCount = 0;
         boolean hitAir = false;
         boolean hitGround = false;
 
@@ -229,11 +301,15 @@ public class EnemySquad{
             sumX += u.x;
             sumY += u.y;
             powerSum += TacticalStrategyPolicy.computeUnitCombatPower(p.unitTier);
+            effHpSum += Math.max(0f, u.health) + Math.max(0f, u.shield);
 
             if(p.isSupportEscort){
                 supportCount++;
             }else{
                 combatCount++;
+                if(ai.isWoundedRotating()){
+                    rotatingCount++;
+                }
                 if(p.moveSpeed > 0.05f && p.moveSpeed < minSpeed){
                     minSpeed = p.moveSpeed;
                 }
@@ -245,11 +321,22 @@ public class EnemySquad{
         }
 
         currentCombatPower = powerSum;
+        currentEffectiveHp = effHpSum;
         combatMemberCount = combatCount;
         supportMemberCount = supportCount;
+        woundedRotatingCount = rotatingCount;
         canHitAir = hitAir;
         canHitGround = hitGround;
         maxMemberRange = maxRange;
+
+        if(prevEffHp > 1f && (effHpSum < prevEffHp - 6f || powerSum < prevPower - 0.25f)){
+            secondsSinceLastDamage = 0f;
+        }else{
+            secondsSinceLastDamage = Math.min(60f, secondsSinceLastDamage + dtSec);
+        }
+        if(recentKillMomentumSec > 0f){
+            recentKillMomentumSec = Math.max(0f, recentKillMomentumSec - dtSec);
+        }
 
         if(members.size > 0){
             float inv = 1f / members.size;
@@ -265,20 +352,25 @@ public class EnemySquad{
         }else{
             synchronizedSpeed = 0f;
             sharedFocusTarget = null;
+            combatLocked = false;
             return 0;
         }
 
+        float distToGoal = Float.MAX_VALUE;
         if(state == SquadState.RALLY){
             rallyElapsedSec += dtSec;
             stalledSec = 0f;
             if(currentCombatPower > peakCombatPower){
                 peakCombatPower = currentCombatPower;
             }
+            if(currentEffectiveHp > peakEffectiveHp){
+                peakEffectiveHp = currentEffectiveHp;
+            }
         }else{
             rallyElapsedSec = 0f;
             float gdx = targetX - centroidX;
             float gdy = targetY - centroidY;
-            float distToGoal = (float)Math.sqrt(gdx * gdx + gdy * gdy);
+            distToGoal = (float)Math.sqrt(gdx * gdx + gdy * gdy);
             if(distToGoal < lastTargetDist - 24f){
                 lastTargetDist = distToGoal;
                 stalledSec = 0f;
@@ -296,8 +388,51 @@ public class EnemySquad{
             }
         }
 
+        // Maintain combat lock: never split or reassign an actively fighting/breaching/intercepting squad
+        boolean offensiveOrIntercept = (state == SquadState.FOCUSED_PUSH
+            || state == SquadState.FLANK_RAID
+            || state == SquadState.INTERCEPT);
+        combatLocked = offensiveOrIntercept && (
+            secondsSinceLastDamage < 4.5f
+            || recentKillMomentumSec > 0f
+            || committingCoreRush
+            || breachCommitmentLocked
+            || sharedFocusTarget != null
+            || distToGoal <= Math.max(maxMemberRange * 1.45f, 240f)
+        );
+
         advanceWaypointIfReached();
         return members.size;
+    }
+
+    /** Records recent breakthrough kills (destroyed hostile turret/wall/unit) to sustain push momentum. */
+    public void recordKillMomentum(float durationSec){
+        if(durationSec > recentKillMomentumSec){
+            recentKillMomentumSec = Math.min(8f, durationSec);
+        }
+    }
+
+    /** Marks that a squad member was just damaged/destroyed (refreshes combat lock & disengage timer). */
+    public void recordMemberDamaged(){
+        secondsSinceLastDamage = 0f;
+    }
+
+    /** Returns live effective-HP ratio (0..1) relative to peak effective HP at launch. */
+    public float getEffectiveHpRatio(){
+        if(peakEffectiveHp <= 1f) return 1f;
+        float r = currentEffectiveHp / peakEffectiveHp;
+        return r < 0f ? 0f : (r > 1f ? 1f : r);
+    }
+
+    /** Returns fraction of living combat members currently executing wounded rotation (0..1). */
+    public float getWoundedRotatingRatio(){
+        if(combatMemberCount <= 0) return 0f;
+        return (float)woundedRotatingCount / (float)combatMemberCount;
+    }
+
+    /** Returns true when this squad consists solely of support/healer/shield units. */
+    public boolean isPureSupportSquad(){
+        return supportMemberCount > 0 && combatMemberCount == 0;
     }
 
     /** Transitions macro state and updates target coordinates cleanly. */
@@ -307,18 +442,28 @@ public class EnemySquad{
 
         if(stateChanged){
             if(this.state == SquadState.RALLY && nextState != SquadState.RALLY){
-                // Lock peak combat power at launch so casualty tracking starts cleanly
+                // Lock peak combat power & effective HP at launch so multi-factor attrition starts cleanly
                 peakCombatPower = Math.max(peakCombatPower, currentCombatPower);
+                peakEffectiveHp = Math.max(peakEffectiveHp, currentEffectiveHp);
             }
             if(nextState == SquadState.RALLY){
                 rallyElapsedSec = 0f;
                 peakCombatPower = currentCombatPower;
+                peakEffectiveHp = currentEffectiveHp;
+                combatLocked = false;
+                committingCoreRush = false;
             }
             if(nextState != SquadState.FOCUSED_PUSH && nextState != SquadState.FLANK_RAID){
                 clearCoordination();
                 breachCommitmentLocked = false;
                 committedPathCost = 0f;
                 targetCoreFallbackIndex = 0;
+            }
+            if(nextState != SquadState.FOCUSED_PUSH
+                && nextState != SquadState.FLANK_RAID
+                && nextState != SquadState.INTERCEPT){
+                committingCoreRush = false;
+                combatLocked = false;
             }
             this.state = nextState;
             stalledSec = 0f;
@@ -468,27 +613,20 @@ public class EnemySquad{
     }
 
     public float getActiveThreatWeight(){
-        if(state == SquadState.DEFEND_BASE){
-            // Defenders rush along safe corridors to intercept attackers without detouring halfway across the map
-            return role.threatWeight * 0.45f;
-        }
-        if(state == SquadState.RETREAT){
-            // Retreating squads strongly avoid hostile fire to preserve survivors
-            return Math.max(0.30f, role.threatWeight * 1.35f);
-        }
-        return role.threatWeight;
+        return TacticalDoctrinePolicy.computeEffectiveThreatWeight(
+            role, archetype, activeDoctrine, state, committingCoreRush
+        );
     }
 
     public float getActiveCasualtyWeight(){
-        if(state == SquadState.DEFEND_BASE){
-            return role.casualtyWeight * 0.5f;
-        }
-        return role.casualtyWeight;
+        return TacticalDoctrinePolicy.computeEffectiveCasualtyWeight(
+            role, activeDoctrine, state, committingCoreRush
+        );
     }
 
     public float getActiveBreachWeight(){
-        return TacticalDoctrinePolicy.computeEffectiveBreachWeight(
-            role, activeDoctrine, state, breachCommitmentLocked, lastLocalBaitHeat
+        return TacticalDoctrinePolicy.computeEffectiveBreachWeightV2(
+            role, archetype, activeDoctrine, state, breachCommitmentLocked, lastLocalBaitHeat
         );
     }
 
@@ -510,6 +648,11 @@ public class EnemySquad{
         }
         other.members.clear();
         other.currentCombatPower = 0f;
+        other.currentEffectiveHp = 0f;
+        other.combatMemberCount = 0;
+        other.supportMemberCount = 0;
+        other.woundedRotatingCount = 0;
+        other.combatLocked = false;
         other.sharedFocusTarget = null;
     }
 
@@ -531,6 +674,11 @@ public class EnemySquad{
         }
         members.clear();
         currentCombatPower = 0f;
+        currentEffectiveHp = 0f;
+        combatMemberCount = 0;
+        supportMemberCount = 0;
+        woundedRotatingCount = 0;
+        combatLocked = false;
         sharedFocusTarget = null;
     }
 }

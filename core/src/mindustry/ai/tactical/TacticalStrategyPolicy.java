@@ -38,14 +38,78 @@ public final class TacticalStrategyPolicy{
         }
     }
 
-    /** Six macro tactical states driven by EnemyTheaterCommander. */
+    /** Seven macro tactical states driven by EnemyTheaterCommander (v1 6-state FSM + v2 INTERCEPT). */
     public enum SquadState{
         RALLY,
         FOCUSED_PUSH,
         FLANK_RAID,
         DEFEND_BASE,
         RETREAT,
-        HUNT_SURVIVORS
+        HUNT_SURVIVORS,
+        /** Mid-route interception of confirmed outgoing player strike groups. */
+        INTERCEPT
+    }
+
+    /**
+     * Five v2 tactical squad archetypes layered cleanly atop {@link SquadRole} & {@link TacticalDomain}.
+     * Governs assembly composition, retreat resolve, target bias, and support/repair role behavior.
+     */
+    public enum TacticalArchetype{
+        /** Frontline breakthrough fist: high durability, leads wall/turret breaches, carries escorts. */
+        MAIN_PUSH(1.15f, 0.80f, 0.78f, 0.85f, 1.15f, 0.28f, "主力"),
+        /** Ranged/mobile skirmisher: kites mobile forces, outranges turrets, executes mid-route intercepts. */
+        SKIRMISH_KITE(0.85f, 1.15f, 1.15f, 0.95f, 0.95f, 0.16f, "拉扯"),
+        /** High-burst/air/flank core & vital-node assassin: exploits hot breaches and exposed cores relentlessly. */
+        DECAPITATE(1.30f, 1.05f, 0.85f, 1.15f, 1.65f, 0.18f, "斩首"),
+        /** Fast/cheap backline disruptor: snipes power, logistics, and undefended flanks; preserves lives early. */
+        HARASS(0.72f, 1.40f, 1.35f, 1.60f, 0.80f, 0.08f, "骚扰"),
+        /** Safe-backline mobile repair/shield station catching wounded T3-T5 rotations & repairing key turrets. */
+        FIELD_REPAIR(0.75f, 1.55f, 1.50f, 0.50f, 0.40f, 1.00f, "救护");
+
+        /** Multiplier applied to base doctrine retreat loss threshold (>1 = more stubborn, <1 = preserves lives). */
+        public final float retreatToleranceMult;
+        /** Multiplier applied to domain threat avoidance during A* routing. */
+        public final float threatAvoidMult;
+        /** Multiplier applied to wall-breach reluctance during A* routing. */
+        public final float breachReluctanceMult;
+        /** Priority multiplier for economic/power/logistics targets. */
+        public final float economyPriorityMult;
+        /** Priority multiplier for cores, constructing cores, and hot-breach pushes. */
+        public final float corePriorityMult;
+        /** Target fraction of squad slots reserved for support/healer escorts. */
+        public final float supportShareRatio;
+        /** Concise Chinese label for Dev debug visualization. */
+        public final String displayNameZh;
+
+        TacticalArchetype(
+            float retreatToleranceMult,
+            float threatAvoidMult,
+            float breachReluctanceMult,
+            float economyPriorityMult,
+            float corePriorityMult,
+            float supportShareRatio,
+            String displayNameZh
+        ){
+            this.retreatToleranceMult = retreatToleranceMult;
+            this.threatAvoidMult = threatAvoidMult;
+            this.breachReluctanceMult = breachReluctanceMult;
+            this.economyPriorityMult = economyPriorityMult;
+            this.corePriorityMult = corePriorityMult;
+            this.supportShareRatio = supportShareRatio;
+            this.displayNameZh = displayNameZh;
+        }
+    }
+
+    /** Strategic response selected for a confirmed (>=2s) outgoing player strike cluster. */
+    public enum InterceptDecision{
+        /** Cluster is too weak, idle, or out of actionable window. */
+        NONE,
+        /** Cluster heads toward a vital own core: pre-position defenders BEFORE core takes damage. */
+        EARLY_RECALL_DEFENSE,
+        /** Isolated or exposed strike force crossing open ground/air: dispatch counter-domain interceptors. */
+        MID_ROUTE_INTERCEPT,
+        /** Major player army left their own base undefended: trigger counter-strike window on player flanks. */
+        COUNTER_STRIKE_WINDOW
     }
 
     /** Unit tier grouping so low-tier swarms and T4/T5 elite spearheads form naturally. */
@@ -385,6 +449,205 @@ public final class TacticalStrategyPolicy{
         if(!squadCanHitGround) return -1f;
         if(squadDomain == TacticalDomain.NAVAL) return 0.5f;
         return squadDomain == TacticalDomain.AIR ? 2.4f : 2.2f;
+    }
+
+    // ==================== V2 ARCHETYPE, DUAL-DOMAIN, REGROUPING & INTERCEPT POLICIES ====================
+
+    /**
+     * Classifies a squad into one of the five v2 {@link TacticalArchetype} roles using its
+     * underlying {@link SquadRole}, traversal domain, tier bracket, support composition, active
+     * doctrine biases, and current theater counts so v1 roles and v2 archetypes operate as one system.
+     */
+    public static TacticalArchetype classifyTacticalArchetype(
+        SquadRole role,
+        TacticalDomain domain,
+        TierBracket bracket,
+        boolean pureSupportSquad,
+        boolean hasHighTierAllyFrontline,
+        boolean hasHotBreachOrExposedCore,
+        float doctrineCoreRushBias,
+        float doctrineEconomyFocusBias,
+        float doctrineSkirmishKiteBias,
+        int existingMainPushCount,
+        int existingDecapitateCount,
+        int existingHarassCount,
+        int existingFieldRepairCount
+    ){
+        if(pureSupportSquad){
+            // Dedicated field-repair station only when high-tier combat squads exist and we don't oversupply stations
+            return (hasHighTierAllyFrontline && existingFieldRepairCount < 2)
+                ? TacticalArchetype.FIELD_REPAIR
+                : TacticalArchetype.MAIN_PUSH;
+        }
+        if(role == null){
+            return TacticalArchetype.MAIN_PUSH;
+        }
+
+        // AIR_RAIDER splits naturally between DECAPITATE (heavy/strike core & breach killers) and HARASS (light/economic)
+        if(role == SquadRole.AIR_RAIDER){
+            if(doctrineCoreRushBias >= 1.50f || hasHotBreachOrExposedCore){
+                return TacticalArchetype.DECAPITATE;
+            }
+            if(bracket == TierBracket.HEAVY){
+                if(doctrineEconomyFocusBias >= 1.50f && existingHarassCount == 0 && existingDecapitateCount >= 1){
+                    return TacticalArchetype.HARASS;
+                }
+                return TacticalArchetype.DECAPITATE;
+            }
+            if(bracket == TierBracket.SWARM){
+                if(doctrineEconomyFocusBias >= 1.35f || existingDecapitateCount >= 1){
+                    return TacticalArchetype.HARASS;
+                }
+                return TacticalArchetype.SKIRMISH_KITE;
+            }
+            // STRIKE air: split cleanly between decapitation and harassment
+            return (existingDecapitateCount <= existingHarassCount && doctrineEconomyFocusBias < 1.55f)
+                ? TacticalArchetype.DECAPITATE
+                : TacticalArchetype.HARASS;
+        }
+
+        // ARTILLERY: long-range kiting / siege skirmisher, or MAIN_PUSH support under heavy siege / all-in
+        if(role == SquadRole.ARTILLERY){
+            if(doctrineCoreRushBias >= 1.50f){
+                return TacticalArchetype.MAIN_PUSH;
+            }
+            if(doctrineSkirmishKiteBias >= 0.80f){
+                return TacticalArchetype.SKIRMISH_KITE;
+            }
+            return TacticalArchetype.MAIN_PUSH;
+        }
+
+        // INFILTRATOR (legs / hover / naval): exploits flanks -> DECAPITATE on heavy/breach, HARASS on light, SKIRMISH mid
+        if(role == SquadRole.INFILTRATOR){
+            if(bracket == TierBracket.HEAVY || hasHotBreachOrExposedCore || doctrineCoreRushBias >= 1.50f){
+                return TacticalArchetype.DECAPITATE;
+            }
+            if(bracket == TierBracket.SWARM || doctrineEconomyFocusBias >= 1.40f){
+                return TacticalArchetype.HARASS;
+            }
+            return existingDecapitateCount == 0 ? TacticalArchetype.DECAPITATE : TacticalArchetype.SKIRMISH_KITE;
+        }
+
+        // ASSAULT (ground brawlers/tanks): backbone MAIN_PUSH, with light swarms able to HARASS under ECONOMIC_RAID
+        if(bracket == TierBracket.SWARM && doctrineEconomyFocusBias >= 1.50f && existingMainPushCount >= 1){
+            return TacticalArchetype.HARASS;
+        }
+        return TacticalArchetype.MAIN_PUSH;
+    }
+
+    /**
+     * Domain-aware player core vulnerability score for v2 multi-core & blind-spot targeting.
+     * Rewards cores whose defenses are weak against THIS squad's domain (e.g. AA-blind core for AIR,
+     * ground-blind or empty-ammo flank for GROUND) and gives a blind-spot bonus when the opposing
+     * domain is heavily fortified while our own domain is exposed.
+     */
+    public static float scorePlayerCoreVulnerabilityDualDomain(
+        float coreStrategicValue,
+        float ownDomainThreat,
+        float oppositeDomainThreat,
+        float areaCasualtyHeat,
+        float distanceToSquadCenter,
+        boolean hasHotBreachNearCore
+    ){
+        float own = Math.max(0f, ownDomainThreat);
+        float opp = Math.max(0f, oppositeDomainThreat);
+        float cas = Math.max(0f, areaCasualtyHeat);
+        float dist = Math.max(0f, distanceToSquadCenter);
+
+        float denom = 1f + own * 0.09f + cas * 0.025f + dist * 0.00045f;
+        float score = Math.max(1f, coreStrategicValue) / denom;
+
+        // Blind-spot exploitation bonus: player invested in the wrong turret domain here (or ran out of ammo)
+        if(own <= 25f && opp >= 60f){
+            score *= 1.35f;
+        }else if(own <= 8f){
+            // Completely undefended / empty-ammo core corridor
+            score *= 1.25f;
+        }
+        if(hasHotBreachNearCore){
+            score *= 1.60f;
+        }
+        return score;
+    }
+
+    /**
+     * Combat-lock guard for dynamic squad regrouping & archetype reassignment.
+     * Prevents mid-fight splits or role flips that would break attack tempo:
+     * only idle/rallying or disengaged retreating squads without a combat lock may be reorganized.
+     */
+    public static boolean canRegroupOrReassign(
+        SquadState state,
+        boolean combatLocked,
+        float secondsSinceLastDamage
+    ){
+        if(combatLocked) return false;
+        if(state == SquadState.RALLY) return true;
+        return state == SquadState.RETREAT && secondsSinceLastDamage >= 2.5f;
+    }
+
+    /**
+     * One-way hot-reinforcement eligibility: allows nearby rallying reinforcements to fold into
+     * an active under-strength offensive squad of the same domain without ever pulling units OUT of combat.
+     */
+    public static boolean canHotReinforceSquad(
+        SquadState targetState,
+        boolean sameDomain,
+        boolean compatibleRoleOrSupport,
+        int targetMembers,
+        int maxUnits,
+        float distanceWorld,
+        float targetEffectiveHpRatio
+    ){
+        if(!sameDomain || !compatibleRoleOrSupport) return false;
+        if(targetState != SquadState.FOCUSED_PUSH && targetState != SquadState.FLANK_RAID
+            && targetState != SquadState.INTERCEPT){
+            return false;
+        }
+        if(targetMembers <= 0 || targetMembers >= maxUnits) return false;
+        if(distanceWorld > 440f) return false;
+        // Don't feed fresh reinforcements into a doomed squad that is seconds away from retreating
+        return targetEffectiveHpRatio >= 0.48f;
+    }
+
+    /**
+     * Evaluates a confirmed (>=2.0s) outgoing player strike cluster to decide between
+     * early core defense pre-positioning, mid-route interception, or counter-strike window.
+     */
+    public static InterceptDecision evaluateInterceptOpportunity(
+        boolean clusterConfirmed,
+        float clusterTotalDps,
+        boolean headingTowardOwnCore,
+        CoreImportance threatenedCoreImportance,
+        float distToOwnCoreWorld,
+        float distFromPlayerCoreWorld,
+        float ownLocalDefenderPower
+    ){
+        if(!clusterConfirmed || clusterTotalDps < 22f){
+            return InterceptDecision.NONE;
+        }
+
+        // 1. Heading toward a vital AI core from mid/long distance -> pre-position defenders BEFORE impact
+        if(headingTowardOwnCore
+            && (threatenedCoreImportance == CoreImportance.CRITICAL || threatenedCoreImportance == CoreImportance.PRIMARY)
+            && distToOwnCoreWorld <= 920f){
+            float localCap = Math.max(1f, ownLocalDefenderPower) * 26f;
+            if(threatenedCoreImportance == CoreImportance.CRITICAL || clusterTotalDps >= localCap * 0.75f){
+                return InterceptDecision.EARLY_RECALL_DEFENSE;
+            }
+        }
+
+        // 2. Heavy player main army committed far away from player's own core -> strike exposed player flanks!
+        if(clusterTotalDps >= 220f && distFromPlayerCoreWorld >= 420f
+            && (!headingTowardOwnCore || threatenedCoreImportance == CoreImportance.OUTPOST)){
+            return InterceptDecision.COUNTER_STRIKE_WINDOW;
+        }
+
+        // 3. Isolated or mid-sized player strike force crossing open field -> ambush/intercept mid-route!
+        if(distFromPlayerCoreWorld >= 220f && clusterTotalDps <= 320f){
+            return InterceptDecision.MID_ROUTE_INTERCEPT;
+        }
+
+        return InterceptDecision.NONE;
     }
 
     private static float clamp01(float v){

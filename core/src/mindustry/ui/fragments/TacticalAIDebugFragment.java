@@ -15,7 +15,7 @@ import static mindustry.Vars.*;
  * Toggled by the "可视化敌方实验性ai逻辑" switch under Settings -> Dev.
  */
 public class TacticalAIDebugFragment{
-    private final StringBuilder summaryBuf = new StringBuilder(192);
+    private final StringBuilder summaryBuf = new StringBuilder(320);
     private String cachedSummary = "";
     private float refreshTimer = 0f;
 
@@ -28,14 +28,14 @@ public class TacticalAIDebugFragment{
             t.bottom().left();
 
             t.table(Styles.black6, card -> {
-                card.margin(6f);
+                card.margin(5f);
                 card.left();
 
                 Label label = card.label(() -> cachedSummary)
                     .style(Styles.outlineLabel)
                     .left()
                     .get();
-                label.setFontScale(0.85f);
+                label.setFontScale(0.82f);
                 label.setAlignment(Align.left);
 
                 card.update(() -> {

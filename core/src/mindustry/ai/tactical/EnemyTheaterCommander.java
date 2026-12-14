@@ -63,6 +63,8 @@ public class EnemyTheaterCommander{
         float healthRatio;
         float strategicValue;
         float areaThreat;
+        float groundAreaThreat;
+        float airAreaThreat;
         float vulnerabilityScore;
         boolean constructing;
     }
@@ -117,7 +119,13 @@ public class EnemyTheaterCommander{
     private final SquadBudget scratchBudget = new SquadBudget();
     private final TheaterSituation scratchSituation = new TheaterSituation();
     private final DoctrineDecision scratchDecision = new DoctrineDecision();
+    private final RetreatContext scratchRetreatCtx = new RetreatContext();
     private final float[] scratchStagingXY = new float[2];
+    private final float[] scratchSupportXY = new float[2];
+    private final float[] scratchAnchorXY = new float[2];
+
+    // v2 outgoing player thrust & counter-strike telemetry
+    private boolean counterStrikeWindowActive = false;
 
     public EnemyTheaterCommander(Team aiTeam, TacticalFieldGrid grid, TacticalPathSolver pathSolver){
         this.aiTeam = aiTeam;
@@ -168,6 +176,36 @@ public class EnemyTheaterCommander{
         return aiTeam;
     }
 
+    public boolean isCounterStrikeWindowActive(){
+        return counterStrikeWindowActive;
+    }
+
+    public int getConfirmedThrustCount(){
+        return grid.getConfirmedThrustClusterCount();
+    }
+
+    /**
+     * Notifies nearby active offensive/intercept squads that a hostile building or unit was just destroyed,
+     * refreshing breakthrough kill momentum so squads don't abort right after tearing open a defense line.
+     */
+    public void notifyHostileDestroyedNear(float x, float y, float momentumSec){
+        if(momentumSec <= 0f || squads.size == 0) return;
+        for(int i = 0; i < squads.size; i++){
+            EnemySquad sq = squads.get(i);
+            if(sq.state != SquadState.FOCUSED_PUSH
+                && sq.state != SquadState.FLANK_RAID
+                && sq.state != SquadState.INTERCEPT){
+                continue;
+            }
+            float radius = Math.max(sq.maxMemberRange + 160f, 260f);
+            float dx = sq.centroidX - x;
+            float dy = sq.centroidY - y;
+            if(dx * dx + dy * dy <= radius * radius){
+                sq.recordKillMomentum(momentumSec);
+            }
+        }
+    }
+
     /** Records an AI unit death into the M4 3-cause casualty forensics ledger. */
     public void recordUnitDeathForensics(@Nullable Unit dead){
         if(dead == null || grid.getCellCount() <= 0) return;
@@ -198,6 +236,7 @@ public class EnemyTheaterCommander{
         hostileCoreCount = 0;
         totalHostileSurvivors = 0;
         playerCorelessHuntActive = false;
+        counterStrikeWindowActive = false;
         theaterPosture = SquadState.RALLY;
         forensics.reset();
         activeDoctrine = TheaterDoctrine.BLITZ;
@@ -273,19 +312,22 @@ public class EnemyTheaterCommander{
         // 4.5. M4 situation-driven strategic doctrine evaluation & optional HUD notice
         evaluateAndShiftDoctrine(topThreatenedOwnIdx);
 
-        // 5. Draft unassigned whitelisted units into role/domain/tier-compatible local squads
+        // 5. Draft unassigned whitelisted units into local rally squads or one-way hot-reinforce nearby active squads
         draftUnassignedUnits(ownData);
 
-        // 6. Merge small compatible RALLY/RETREAT squads staged near the same core
+        // 6. Combat-locked dynamic reorganization: merge unlocked RALLY/RETREAT squads & fold tiny reserves forward
         mergeCompatibleSquads();
 
-        // 7. Assign macro states & objectives (6-state FSM + M4 doctrine/forensics)
+        // 6.5. Refresh v2 five-role TacticalArchetype ONLY on unlocked squads (zero mid-fight tempo disruption)
+        refreshUnlockedSquadArchetypes();
+
+        // 7. Assign macro states & objectives (7-state FSM + 2s thrust intercept + multi-factor retreat & hot-breach push)
         assignSquadMissions(topThreatenedOwnIdx);
 
-        // 7.5. M4 progressive multi-squad coordination (feint + staging-line sync) & breach commitment
+        // 7.5. M4/v2 doctrine-driven multi-squad coordination (feint + staging-line sync) & breach commitment
         orchestrateMultiSquadCoordination(dtSec, topThreatenedOwnIdx);
 
-        // 8. Submit staggered path requests into Layer 2's 1-A*-per-frame queue (with M4 bait/breach weights)
+        // 8. Submit staggered path requests into Layer 2's 1-A*-per-frame queue (with v2 doctrine/archetype weights)
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
             sq.activeDoctrine = activeDoctrine;
@@ -300,10 +342,8 @@ public class EnemyTheaterCommander{
         float lowestCoreHp = 1f;
         for(int i = 0; i < hostileCoreCount; i++){
             HostileCoreRecord hc = hostileCores[i];
-            int cx = grid.worldToCellX(hc.x);
-            int cy = grid.worldToCellY(hc.y);
             sumGroundThreat += hc.areaThreat;
-            sumAirThreat += grid.sampleAreaThreat(TacticalDomain.AIR, cx, cy, 3);
+            sumAirThreat += hc.airAreaThreat;
             if(hc.healthRatio < lowestCoreHp){
                 lowestCoreHp = hc.healthRatio;
             }
@@ -593,19 +633,22 @@ public class EnemyTheaterCommander{
 
         // Check coreless survivor hunt mode
         if(hostileCoreCount == 0){
-            Groups.unit.each(u -> {
-                if(u == null || u.dead || u.team == aiTeam || u.team == Team.derelict) return;
-                if(u.controller() instanceof MissileAI) return;
-                TacticalDomain d = TacticalUnitProfile.classifyDomain(u.type);
-                int bucket = (d == TacticalDomain.AIR) ? 0 : (d == TacticalDomain.NAVAL ? 1 : 2);
-                SurvivorCluster cl = survivorClusters[bucket];
-                if(cl.count == 0){
-                    cl.sampleX = u.x;
-                    cl.sampleY = u.y;
+            if(Groups.unit != null){
+                for(int i = 0, n = Groups.unit.size(); i < n; i++){
+                    Unit u = Groups.unit.index(i);
+                    if(u == null || u.dead || u.team == null || u.team == aiTeam || u.team == Team.derelict) continue;
+                    if(u.controller() instanceof MissileAI) continue;
+                    TacticalDomain d = TacticalUnitProfile.classifyDomain(u.type);
+                    int bucket = (d == TacticalDomain.AIR) ? 0 : (d == TacticalDomain.NAVAL ? 1 : 2);
+                    SurvivorCluster cl = survivorClusters[bucket];
+                    if(cl.count == 0){
+                        cl.sampleX = u.x;
+                        cl.sampleY = u.y;
+                    }
+                    cl.count++;
+                    totalHostileSurvivors++;
                 }
-                cl.count++;
-                totalHostileSurvivors++;
-            });
+            }
             playerCorelessHuntActive = totalHostileSurvivors > 0;
         }else{
             playerCorelessHuntActive = false;
@@ -625,13 +668,15 @@ public class EnemyTheaterCommander{
 
         int cx = grid.worldToCellX(x);
         int cy = grid.worldToCellY(y);
-        rec.areaThreat = grid.sampleAreaThreat(TacticalDomain.GROUND, cx, cy, 3);
+        rec.groundAreaThreat = grid.sampleAreaThreat(TacticalDomain.GROUND, cx, cy, 3);
+        rec.airAreaThreat = grid.sampleAreaThreat(TacticalDomain.AIR, cx, cy, 3);
+        rec.areaThreat = rec.groundAreaThreat;
         float cas = grid.getCasualty(cx, cy);
         float dx = x - refX;
         float dy = y - refY;
         float dist = (float)Math.sqrt(dx * dx + dy * dy);
         rec.vulnerabilityScore = TacticalStrategyPolicy.scorePlayerCoreVulnerability(
-            strategicValue, rec.areaThreat, cas, dist
+            strategicValue, rec.groundAreaThreat, cas, dist
         );
     }
 
@@ -658,7 +703,7 @@ public class EnemyTheaterCommander{
                 activeDoctrine, role, playerCorelessHuntActive, scratchBudget
             );
 
-            // Try matching an existing RALLY squad near this unit's local staging zone
+            // 1. Try matching an existing RALLY squad near this unit's local staging zone
             EnemySquad chosen = null;
             float bestDistSq = Float.MAX_VALUE;
             float maxStagingDist = 420f;
@@ -672,6 +717,22 @@ public class EnemyTheaterCommander{
                 if(dSq < bestDistSq){
                     bestDistSq = dSq;
                     chosen = sq;
+                }
+            }
+
+            // 2. v2 One-way hot-reinforcement: fold fresh units into a nearby healthy under-strength offensive squad
+            if(chosen == null){
+                float bestHotDistSq = Float.MAX_VALUE;
+                for(int s = 0; s < squads.size; s++){
+                    EnemySquad sq = squads.get(s);
+                    if(!sq.canHotReinforceAccept(p, role, bracket, scratchBudget, u.x, u.y)) continue;
+                    float dx = sq.centroidX - u.x;
+                    float dy = sq.centroidY - u.y;
+                    float dSq = dx * dx + dy * dy;
+                    if(dSq < bestHotDistSq){
+                        bestHotDistSq = dSq;
+                        chosen = sq;
+                    }
                 }
             }
 
@@ -694,18 +755,20 @@ public class EnemyTheaterCommander{
                         rallyX = grid.cellToWorldX(scratchCell[0]);
                         rallyY = grid.cellToWorldY(scratchCell[1]);
                     }else{
-                        rallyX = core.x;
-                        rallyY = core.y;
+                        resolveDomainSafeAnchor(p.domain, core.x, core.y, u.x, u.y, scratchAnchorXY);
+                        rallyX = scratchAnchorXY[0];
+                        rallyY = scratchAnchorXY[1];
                     }
                 }
 
                 chosen = new EnemySquad(
                     nextSquadId++, role, p.domain, bracket, stageX, stageY, rallyX, rallyY
                 );
+                chosen.archetype = classifyArchetypeForSquad(role, p.domain, bracket, p.isSupportEscort);
                 squads.add(chosen);
             }else if(chosen == null && squads.size > 0){
-                // At MAX_SQUADS cap: fold into nearest same-domain squad
-                chosen = findNearestCompatibleFallbackSquad(p.domain, u.x, u.y);
+                // At MAX_SQUADS cap: fold into nearest same-domain squad (avoid trapping combat units in FIELD_REPAIR)
+                chosen = findNearestCompatibleFallbackSquad(p.domain, p.isSupportEscort, u.x, u.y);
             }
 
             if(chosen != null){
@@ -714,12 +777,22 @@ public class EnemyTheaterCommander{
         }
     }
 
-    /** Merges small compatible RALLY squads near the same staging core to avoid fragmentation. */
+    /**
+     * Combat-locked dynamic reorganization:
+     * 1. Merges small unlocked RALLY or disengaged RETREAT squads near the same staging core.
+     * 2. Allows tiny RALLY reserve squads (<= 3 units) to one-way hot-reinforce a nearby healthy
+     *    active offensive squad of the same domain without ever disrupting combat-locked units.
+     */
     private void mergeCompatibleSquads(){
         boolean slowPace = state.rules.slowCombatPace;
         for(int i = squads.size - 1; i >= 0; i--){
             EnemySquad donor = squads.get(i);
-            if(donor.state != SquadState.RALLY || donor.members.size == 0) continue;
+            if(donor.members.size == 0) continue;
+            if(!TacticalStrategyPolicy.canRegroupOrReassign(
+                donor.state, donor.combatLocked, donor.secondsSinceLastDamage
+            )){
+                continue;
+            }
 
             TacticalStrategyPolicy.computeSquadBudget(
                 mapIntensity, donor.tierBracket, slowPace, playerCorelessHuntActive, scratchBudget
@@ -727,34 +800,119 @@ public class EnemyTheaterCommander{
             TacticalDoctrinePolicy.applyDoctrineToBudget(
                 activeDoctrine, donor.role, playerCorelessHuntActive, scratchBudget
             );
-            if(donor.members.size >= scratchBudget.minUnits) continue;
 
-            for(int j = 0; j < i; j++){
-                EnemySquad host = squads.get(j);
-                if(host.state != SquadState.RALLY) continue;
-                if(host.role != donor.role || host.domain != donor.domain || host.tierBracket != donor.tierBracket){
-                    continue;
+            boolean merged = false;
+            if(donor.members.size < scratchBudget.minUnits || donor.state == SquadState.RETREAT){
+                for(int j = 0; j < i; j++){
+                    EnemySquad host = squads.get(j);
+                    if(!TacticalStrategyPolicy.canRegroupOrReassign(
+                        host.state, host.combatLocked, host.secondsSinceLastDamage
+                    )){
+                        continue;
+                    }
+                    if(host.role != donor.role || host.domain != donor.domain || host.tierBracket != donor.tierBracket){
+                        continue;
+                    }
+                    if(host.archetype == TacticalArchetype.FIELD_REPAIR != (donor.archetype == TacticalArchetype.FIELD_REPAIR)){
+                        continue;
+                    }
+                    if(host.members.size + donor.members.size > scratchBudget.maxUnits) continue;
+
+                    float dx = host.stagingCoreX - donor.stagingCoreX;
+                    float dy = host.stagingCoreY - donor.stagingCoreY;
+                    if(dx * dx + dy * dy <= 280f * 280f){
+                        host.absorbMembersFrom(donor);
+                        donor.disband(pathSolver);
+                        squads.remove(i);
+                        merged = true;
+                        break;
+                    }
                 }
-                if(host.members.size + donor.members.size > scratchBudget.maxUnits) continue;
+            }
 
-                float dx = host.stagingCoreX - donor.stagingCoreX;
-                float dy = host.stagingCoreY - donor.stagingCoreY;
-                if(dx * dx + dy * dy <= 280f * 280f){
-                    host.absorbMembersFrom(donor);
-                    donor.disband(pathSolver);
-                    squads.remove(i);
-                    break;
+            // One-way hot-reinforcement from small RALLY reserves into nearby active offensive squads
+            if(!merged && donor.state == SquadState.RALLY && donor.members.size <= 3
+                && donor.archetype != TacticalArchetype.FIELD_REPAIR){
+                for(int j = 0; j < squads.size; j++){
+                    if(j == i) continue;
+                    EnemySquad host = squads.get(j);
+                    if(host.archetype == TacticalArchetype.FIELD_REPAIR) continue;
+                    if(host.members.size + donor.members.size > scratchBudget.maxUnits) continue;
+                    float dx = host.centroidX - donor.centroidX;
+                    float dy = host.centroidY - donor.centroidY;
+                    float dist = (float)Math.sqrt(dx * dx + dy * dy);
+                    boolean sameDomain = (host.domain == donor.domain);
+                    boolean compat = (host.role == donor.role && host.tierBracket == donor.tierBracket)
+                        || (donor.isPureSupportSquad() && (host.archetype == TacticalArchetype.MAIN_PUSH || host.archetype == TacticalArchetype.DECAPITATE));
+                    if(TacticalStrategyPolicy.canHotReinforceSquad(
+                        host.state, sameDomain, compat, host.members.size, scratchBudget.maxUnits, dist, host.getEffectiveHpRatio()
+                    )){
+                        host.absorbMembersFrom(donor);
+                        donor.disband(pathSolver);
+                        squads.remove(i);
+                        break;
+                    }
                 }
             }
         }
     }
 
-    /** Executes the 6-state macro state machine across all active squads. */
+    /** Re-evaluates v2 TacticalArchetype ONLY on unlocked RALLY/disengaged squads to adapt composition smoothly. */
+    private void refreshUnlockedSquadArchetypes(){
+        for(int i = 0; i < squads.size; i++){
+            EnemySquad sq = squads.get(i);
+            if(!TacticalStrategyPolicy.canRegroupOrReassign(sq.state, sq.combatLocked, sq.secondsSinceLastDamage)){
+                continue;
+            }
+            sq.archetype = classifyArchetypeForSquad(sq.role, sq.domain, sq.tierBracket, sq.isPureSupportSquad());
+        }
+    }
+
+    private TacticalArchetype classifyArchetypeForSquad(
+        SquadRole role, TacticalDomain domain, TierBracket bracket, boolean pureSupport
+    ){
+        int mainCount = 0;
+        int decapCount = 0;
+        int harassCount = 0;
+        int repairCount = 0;
+        boolean hasHighTierFrontline = false;
+        for(int i = 0; i < squads.size; i++){
+            EnemySquad s = squads.get(i);
+            if(s.archetype == TacticalArchetype.MAIN_PUSH) mainCount++;
+            else if(s.archetype == TacticalArchetype.DECAPITATE) decapCount++;
+            else if(s.archetype == TacticalArchetype.HARASS) harassCount++;
+            else if(s.archetype == TacticalArchetype.FIELD_REPAIR) repairCount++;
+            if(!s.isPureSupportSquad() && (s.tierBracket == TierBracket.HEAVY || s.tierBracket == TierBracket.STRIKE)){
+                hasHighTierFrontline = true;
+            }
+        }
+        boolean hasHotBreachOrExposed = grid.getActiveHotBreachCount() > 0
+            || (hostileCoreCount > 0 && hostileCores[0].healthRatio < 0.60f);
+
+        return TacticalStrategyPolicy.classifyTacticalArchetype(
+            role,
+            domain,
+            bracket,
+            pureSupport,
+            hasHighTierFrontline,
+            hasHotBreachOrExposed,
+            activeDoctrine.coreRushBias,
+            activeDoctrine.economyFocusBias,
+            activeDoctrine.skirmishKiteBias,
+            mainCount,
+            decapCount,
+            harassCount,
+            repairCount
+        );
+    }
+
+    /** Executes the v2 7-state macro state machine across all active squads. */
     private void assignSquadMissions(int topThreatenedOwnIdx){
         boolean slowPace = state.rules.slowCombatPace;
         theaterPosture = SquadState.RALLY;
+        counterStrikeWindowActive = false;
 
-        // First: handle threatened own core defense mobilization (importance-driven)
+        // 1. Handle threatened own core defense mobilization (live impact, importance-driven)
         int defendingSquadCount = 0;
         if(topThreatenedOwnIdx >= 0){
             OwnCoreRecord threatened = ownCores[topThreatenedOwnIdx];
@@ -764,11 +922,15 @@ public class EnemyTheaterCommander{
                 theaterPosture = SquadState.DEFEND_BASE;
                 for(int i = 0; i < squads.size; i++){
                     EnemySquad sq = squads.get(i);
-                    if(isFinishingPlayerCore(sq)) continue;
+                    if(sq.committingCoreRush && hostileCoreCount <= 0){
+                        sq.committingCoreRush = false;
+                    }
+                    if(isFinishingPlayerCore(sq) || sq.committingCoreRush) continue;
                     sq.assignedCoreSlot = topThreatenedOwnIdx;
                     sq.stagingCoreX = threatened.x;
                     sq.stagingCoreY = threatened.y;
-                    sq.transitionState(SquadState.DEFEND_BASE, threatened.frontlineX, threatened.frontlineY);
+                    resolveDomainSafeAnchor(sq.domain, threatened.frontlineX, threatened.frontlineY, sq.rallyX, sq.rallyY, scratchAnchorXY);
+                    sq.transitionState(SquadState.DEFEND_BASE, scratchAnchorXY[0], scratchAnchorXY[1]);
                     defendingSquadCount++;
                 }
                 return;
@@ -781,7 +943,7 @@ public class EnemyTheaterCommander{
                 for(int pass = 0; pass < 2 && assignedPower < neededPower; pass++){
                     for(int i = 0; i < squads.size && assignedPower < neededPower; i++){
                         EnemySquad sq = squads.get(i);
-                        if(isFinishingPlayerCore(sq)) continue;
+                        if(isFinishingPlayerCore(sq) || sq.committingCoreRush) continue;
                         if(sq.state == SquadState.DEFEND_BASE && sq.assignedCoreSlot == topThreatenedOwnIdx){
                             sq.stagingCoreX = threatened.x;
                             sq.stagingCoreY = threatened.y;
@@ -797,7 +959,8 @@ public class EnemyTheaterCommander{
                             sq.assignedCoreSlot = topThreatenedOwnIdx;
                             sq.stagingCoreX = threatened.x;
                             sq.stagingCoreY = threatened.y;
-                            sq.transitionState(SquadState.DEFEND_BASE, threatened.frontlineX, threatened.frontlineY);
+                            resolveDomainSafeAnchor(sq.domain, threatened.frontlineX, threatened.frontlineY, sq.rallyX, sq.rallyY, scratchAnchorXY);
+                            sq.transitionState(SquadState.DEFEND_BASE, scratchAnchorXY[0], scratchAnchorXY[1]);
                             assignedPower += sq.currentCombatPower;
                             defendingSquadCount++;
                         }
@@ -813,7 +976,8 @@ public class EnemyTheaterCommander{
                         sq.assignedCoreSlot = topThreatenedOwnIdx;
                         sq.stagingCoreX = threatened.x;
                         sq.stagingCoreY = threatened.y;
-                        sq.transitionState(SquadState.DEFEND_BASE, threatened.frontlineX, threatened.frontlineY);
+                        resolveDomainSafeAnchor(sq.domain, threatened.frontlineX, threatened.frontlineY, sq.rallyX, sq.rallyY, scratchAnchorXY);
+                        sq.transitionState(SquadState.DEFEND_BASE, scratchAnchorXY[0], scratchAnchorXY[1]);
                         defendingSquadCount++;
                         break;
                     }
@@ -821,43 +985,55 @@ public class EnemyTheaterCommander{
             }
         }
 
-        // Release squads that were defending a core that is no longer under credible threat
+        // 1.5. v2 Confirmed (>= 2.0s) outgoing player thrust intelligence: early recall / mid-route intercept / counter-strike
+        int earlyRecallCoreMask = evaluateOutgoingPlayerThrusts();
+
+        // Release squads defending a core that is no longer under live threat OR confirmed incoming thrust
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
             if(sq.state == SquadState.DEFEND_BASE){
-                boolean stillNeeded = (topThreatenedOwnIdx >= 0 && sq.assignedCoreSlot == topThreatenedOwnIdx
-                    && ownCores[topThreatenedOwnIdx].response != DefenseResponse.NONE);
-                if(!stillNeeded){
+                int slot = sq.assignedCoreSlot;
+                boolean liveThreat = (slot >= 0 && slot < ownCoreCount && ownCores[slot].response != DefenseResponse.NONE);
+                boolean earlyWarning = (slot >= 0 && slot < 30 && (earlyRecallCoreMask & (1 << slot)) != 0);
+                if(!liveThreat && !earlyWarning){
                     sq.assignedCoreSlot = -1;
                     sq.transitionState(SquadState.RALLY, sq.rallyX, sq.rallyY);
+                }else{
+                    defendingSquadCount++;
                 }
             }
         }
 
-        // Identify an active ASSAULT vanguard for ARTILLERY pairing
+        // Release INTERCEPT squads whose target thrust cluster dispersed or retreated back home
+        for(int i = 0; i < squads.size; i++){
+            EnemySquad sq = squads.get(i);
+            if(sq.state == SquadState.INTERCEPT){
+                if(!hasConfirmedThrustNear(sq.interceptTargetX, sq.interceptTargetY, 440f)){
+                    sq.transitionState(SquadState.RALLY, sq.rallyX, sq.rallyY);
+                }else if(theaterPosture == SquadState.RALLY){
+                    theaterPosture = SquadState.INTERCEPT;
+                }
+            }
+        }
+
+        // Identify an active ASSAULT/MAIN_PUSH vanguard for ARTILLERY & FIELD_REPAIR pairing
         EnemySquad primaryVanguard = null;
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
-            if(sq.role == SquadRole.ASSAULT && sq.state == SquadState.FOCUSED_PUSH){
+            if((sq.role == SquadRole.ASSAULT || sq.archetype == TacticalArchetype.MAIN_PUSH)
+                && sq.state == SquadState.FOCUSED_PUSH && !sq.isPureSupportSquad()){
                 if(primaryVanguard == null || sq.currentCombatPower > primaryVanguard.currentCombatPower){
                     primaryVanguard = sq;
                 }
             }
         }
 
-        // Second: drive RALLY, RETREAT, HUNT_SURVIVORS, FOCUSED_PUSH, and FLANK_RAID
+        // 2. Drive FIELD_REPAIR, RALLY, RETREAT, INTERCEPT, HUNT_SURVIVORS, FOCUSED_PUSH, and FLANK_RAID
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
             if(sq.state == SquadState.DEFEND_BASE) continue;
 
-            TacticalStrategyPolicy.computeSquadBudget(
-                mapIntensity, sq.tierBracket, slowPace, playerCorelessHuntActive, scratchBudget
-            );
-            TacticalDoctrinePolicy.applyDoctrineToBudget(
-                activeDoctrine, sq.role, playerCorelessHuntActive, scratchBudget
-            );
-
-            // Handle retreating squads returning to safe core
+            // Handle retreating squads returning to safe core or mobile triage station (including FIELD_REPAIR)
             if(sq.state == SquadState.RETREAT){
                 float rdx = sq.rallyX - sq.centroidX;
                 float rdy = sq.rallyY - sq.centroidY;
@@ -867,25 +1043,97 @@ public class EnemyTheaterCommander{
                 continue;
             }
 
-            // Check doctrine-aware tactical loss stop on active offensive squads (45% normal, 68% ALL_IN)
-            if(TacticalDoctrinePolicy.shouldSquadRetreatWithDoctrine(
-                activeDoctrine, sq.state, sq.currentCombatPower, sq.peakCombatPower, sq.stalledSec, isFinishingPlayerCore(sq)
-            )){
-                forensics.recordSetback(sq.role);
-                updateSafeRetreatPoint(sq);
-                sq.transitionState(SquadState.RETREAT, sq.rallyX, sq.rallyY);
+            // Dedicated mobile FIELD_REPAIR triage station shadows high-tier frontline from safe rear
+            if(sq.archetype == TacticalArchetype.FIELD_REPAIR){
+                assignFieldRepairMission(sq);
                 continue;
             }
 
-            // Check RALLY launch readiness (power/count ready OR anti-turtle timer expired)
+            TacticalStrategyPolicy.computeSquadBudget(
+                mapIntensity, sq.tierBracket, slowPace, playerCorelessHuntActive, scratchBudget
+            );
+            TacticalDoctrinePolicy.applyDoctrineToBudget(
+                activeDoctrine, sq.role, playerCorelessHuntActive, scratchBudget
+            );
+
+            // v2 multi-factor intelligent retreat & open-breach naked-core rush evaluation
+            if(sq.state == SquadState.FOCUSED_PUSH
+                || sq.state == SquadState.FLANK_RAID
+                || sq.state == SquadState.INTERCEPT){
+                int nearestCoreIdx = findNearestHostileCore(sq.centroidX, sq.centroidY);
+                float distToCore = Float.MAX_VALUE;
+                float corridorThreat = Float.MAX_VALUE;
+                if(nearestCoreIdx >= 0){
+                    HostileCoreRecord nearCore = hostileCores[nearestCoreIdx];
+                    float cdx = nearCore.x - sq.centroidX;
+                    float cdy = nearCore.y - sq.centroidY;
+                    distToCore = (float)Math.sqrt(cdx * cdx + cdy * cdy);
+                    corridorThreat = grid.sampleCorridorThreat(
+                        sq.domain, sq.centroidX, sq.centroidY, nearCore.x, nearCore.y
+                    );
+                }
+
+                scratchRetreatCtx.reset();
+                scratchRetreatCtx.doctrine = activeDoctrine;
+                scratchRetreatCtx.archetype = sq.archetype;
+                scratchRetreatCtx.state = sq.state;
+                scratchRetreatCtx.currentCombatPower = sq.currentCombatPower;
+                scratchRetreatCtx.peakCombatPower = sq.peakCombatPower;
+                scratchRetreatCtx.currentEffectiveHp = sq.currentEffectiveHp;
+                scratchRetreatCtx.peakEffectiveHp = sq.peakEffectiveHp;
+                scratchRetreatCtx.stalledSec = sq.stalledSec;
+                scratchRetreatCtx.recentKillMomentumSec = sq.recentKillMomentumSec;
+                scratchRetreatCtx.finishingLowHpCore = isFinishingPlayerCore(sq);
+                scratchRetreatCtx.distToNearestPlayerCore = distToCore;
+                scratchRetreatCtx.corridorThreatToCore = corridorThreat;
+                scratchRetreatCtx.nearHotBreach = grid.hasNearbyHotBreach(sq.domain, sq.centroidX, sq.centroidY, 320f);
+
+                RetreatVerdict verdict = TacticalDoctrinePolicy.evaluateRetreatDecision(scratchRetreatCtx);
+                if(verdict == RetreatVerdict.RETREAT){
+                    forensics.recordSetback(sq.role);
+                    updateSafeRetreatPoint(sq);
+                    sq.transitionState(SquadState.RETREAT, sq.rallyX, sq.rallyY);
+                    continue;
+                }
+                if(verdict == RetreatVerdict.COMMIT_CORE_RUSH && nearestCoreIdx >= 0 && sq.canHitGround){
+                    sq.committingCoreRush = true;
+                    sq.clearCoordination();
+                    HostileCoreRecord rushCore = hostileCores[nearestCoreIdx];
+                    sq.transitionState(SquadState.FOCUSED_PUSH, rushCore.x, rushCore.y);
+                    theaterPosture = SquadState.FOCUSED_PUSH;
+                    continue;
+                }
+                sq.committingCoreRush = false;
+
+                // Keep active INTERCEPT squads on their ambush trajectory
+                if(sq.state == SquadState.INTERCEPT){
+                    continue;
+                }
+            }
+
+            // Check RALLY launch readiness (with early launch on hot-breach exploitation or counter-strike window)
             if(sq.state == SquadState.RALLY){
-                boolean ready = sq.currentCombatPower >= scratchBudget.minPower
-                    || sq.members.size >= scratchBudget.minUnits
+                float breachRadius = 640f * activeDoctrine.breachExploitRadiusMult;
+                float launchMult = 1.0f;
+                if(counterStrikeWindowActive
+                    && (sq.archetype == TacticalArchetype.HARASS || sq.archetype == TacticalArchetype.DECAPITATE)){
+                    launchMult = 0.65f;
+                }else if((sq.archetype == TacticalArchetype.DECAPITATE || sq.role == SquadRole.AIR_RAIDER)
+                    && grid.findBestHotBreach(sq.domain, sq.centroidX, sq.centroidY, breachRadius) != null){
+                    launchMult = 0.70f;
+                }
+
+                float reqPower = Math.max(2f, scratchBudget.minPower * launchMult);
+                int reqUnits = Math.max(1, Math.round(scratchBudget.minUnits * launchMult));
+
+                boolean ready = sq.currentCombatPower >= reqPower
+                    || sq.members.size >= reqUnits
                     || sq.rallyElapsedSec >= scratchBudget.maxRallySeconds;
 
-                // After-action AA counterplay: if AA repeatedly shredded air raids, briefly hold solo
-                // AIR_RAIDER until a ground vanguard is pushing (capped by anti-turtle timer)
-                if(ready && sq.role == SquadRole.AIR_RAIDER && !playerCorelessHuntActive
+                // After-action AA counterplay: hold solo AIR_RAIDER briefly unless a hot air breach just opened
+                boolean hasAirBreach = sq.domain.usesAirThreat
+                    && grid.findBestHotBreach(sq.domain, sq.centroidX, sq.centroidY, breachRadius) != null;
+                if(ready && sq.role == SquadRole.AIR_RAIDER && !playerCorelessHuntActive && !hasAirBreach
                     && forensics.shouldSuppressSoloAirRaid() && primaryVanguard == null
                     && sq.rallyElapsedSec < scratchBudget.maxRallySeconds){
                     ready = false;
@@ -904,8 +1152,12 @@ public class EnemyTheaterCommander{
                 continue;
             }
 
-            // Normal multi-core offense: main force pushes weakest core, raiders harass secondary cores/backline
-            if(sq.role == SquadRole.AIR_RAIDER || sq.role == SquadRole.INFILTRATOR){
+            // v2 Archetype-driven offense: DECAPITATE exploits breaches/soft cores, HARASS hits economy/secondary,
+            // SKIRMISH_KITE & MAIN_PUSH drive dual-domain concentrated pushes
+            if(sq.archetype == TacticalArchetype.DECAPITATE){
+                assignDecapitateTarget(sq);
+                theaterPosture = SquadState.FOCUSED_PUSH;
+            }else if(sq.archetype == TacticalArchetype.HARASS){
                 assignFlankRaidTarget(sq);
                 if(theaterPosture == SquadState.RALLY) theaterPosture = SquadState.FLANK_RAID;
             }else{
@@ -920,8 +1172,275 @@ public class EnemyTheaterCommander{
     }
 
     /**
-     * Orchestrates M4 progressive multi-squad timing coordination (mid/late-game Feint + Main Blow
-     * and Staging-Line Synchronized Assault) plus ASSAULT/ARTILLERY breach commitment locking.
+     * Evaluates confirmed (>= 2.0s) outgoing player strike clusters to pre-position defense on threatened
+     * own cores, dispatch mid-route intercept squads, or open a counter-strike window when player commits far away.
+     *
+     * @return bitmask of own-core indices currently under confirmed early-recall warning.
+     */
+    private int evaluateOutgoingPlayerThrusts(){
+        int earlyRecallMask = 0;
+        int confirmedCount = grid.getConfirmedThrustClusterCount();
+        if(confirmedCount <= 0) return 0;
+
+        int interceptsDispatched = 0;
+        for(int i = 0; i < squads.size; i++){
+            if(squads.get(i).state == SquadState.INTERCEPT){
+                interceptsDispatched++;
+            }
+        }
+
+        for(int ci = 0; ci < TacticalFieldGrid.MAX_THRUST_CLUSTERS; ci++){
+            TacticalFieldGrid.HostileThrustCluster cl = grid.getThrustCluster(ci);
+            if(!cl.isConfirmed()) continue;
+
+            // Determine nearest AI core to the player cluster's predicted destination
+            int targetOwnIdx = findNearestOwnCore(cl.predTargetX, cl.predTargetY);
+            boolean headingTowardOwn = false;
+            float distToOwnCore = Float.MAX_VALUE;
+            CoreImportance coreImp = CoreImportance.OUTPOST;
+            float localDefPower = 0f;
+
+            if(targetOwnIdx >= 0){
+                OwnCoreRecord core = ownCores[targetOwnIdx];
+                coreImp = core.importance;
+                localDefPower = core.localDefenderPower;
+                float curDx = cl.centroidX - core.x;
+                float curDy = cl.centroidY - core.y;
+                float curDist = (float)Math.sqrt(curDx * curDx + curDy * curDy);
+                float predDx = cl.predTargetX - core.x;
+                float predDy = cl.predTargetY - core.y;
+                float predDist = (float)Math.sqrt(predDx * predDx + predDy * predDy);
+                distToOwnCore = curDist;
+                headingTowardOwn = (predDist <= 380f) || (predDist + 110f < curDist && predDist <= 720f);
+            }
+            cl.predictedOwnCoreIdx = headingTowardOwn ? targetOwnIdx : -1;
+
+            float distFromPlayerCore = 450f;
+            int nearPlayerCore = findNearestHostileCore(cl.centroidX, cl.centroidY);
+            if(nearPlayerCore >= 0){
+                float pdx = cl.centroidX - hostileCores[nearPlayerCore].x;
+                float pdy = cl.centroidY - hostileCores[nearPlayerCore].y;
+                distFromPlayerCore = (float)Math.sqrt(pdx * pdx + pdy * pdy);
+            }
+
+            InterceptDecision decision = TacticalStrategyPolicy.evaluateInterceptOpportunity(
+                true,
+                cl.totalDps,
+                headingTowardOwn,
+                coreImp,
+                distToOwnCore,
+                distFromPlayerCore,
+                localDefPower
+            );
+
+            if(decision == InterceptDecision.EARLY_RECALL_DEFENSE && targetOwnIdx >= 0){
+                if(targetOwnIdx < 30){
+                    earlyRecallMask |= (1 << targetOwnIdx);
+                }
+                OwnCoreRecord core = ownCores[targetOwnIdx];
+                float frontX = core.frontlineX;
+                float frontY = core.frontlineY;
+                if(grid.findBestFrontlineCell(
+                    TacticalDomain.GROUND, core.x, core.y, cl.centroidX, cl.centroidY, FRONTLINE_SEARCH_RADIUS, scratchCell
+                )){
+                    frontX = grid.cellToWorldX(scratchCell[0]);
+                    frontY = grid.cellToWorldY(scratchCell[1]);
+                }
+
+                // Refresh already-assigned defenders on this core and recall up to 2 best-matching nearest squads
+                int recalled = 0;
+                boolean mostlyAir = cl.isAirDominant();
+                for(int s = 0; s < squads.size; s++){
+                    EnemySquad sq = squads.get(s);
+                    if(sq.state == SquadState.DEFEND_BASE && sq.assignedCoreSlot == targetOwnIdx){
+                        resolveDomainSafeAnchor(sq.domain, frontX, frontY, sq.rallyX, sq.rallyY, scratchAnchorXY);
+                        sq.setGoal(scratchAnchorXY[0], scratchAnchorXY[1]);
+                        recalled++;
+                    }
+                }
+                while(recalled < 2){
+                    EnemySquad bestDef = null;
+                    float bestDefScore = Float.NEGATIVE_INFINITY;
+                    for(int s = 0; s < squads.size; s++){
+                        EnemySquad sq = squads.get(s);
+                        if(sq.archetype == TacticalArchetype.FIELD_REPAIR || sq.isPureSupportSquad()) continue;
+                        if(sq.state == SquadState.DEFEND_BASE || sq.state == SquadState.RETREAT) continue;
+                        if(isFinishingPlayerCore(sq) || sq.committingCoreRush || sq.combatLocked) continue;
+                        float dx = sq.centroidX - core.x;
+                        float dy = sq.centroidY - core.y;
+                        float dist = (float)Math.sqrt(dx * dx + dy * dy);
+                        if(dist > 760f) continue;
+
+                        boolean canCounter = mostlyAir ? sq.canHitAir : sq.canHitGround;
+                        float score = (canCounter ? 120f : -60f) + sq.currentCombatPower * 2.5f - dist * 0.15f;
+                        if(score > bestDefScore){
+                            bestDefScore = score;
+                            bestDef = sq;
+                        }
+                    }
+                    if(bestDef == null) break;
+                    bestDef.assignedCoreSlot = targetOwnIdx;
+                    bestDef.stagingCoreX = core.x;
+                    bestDef.stagingCoreY = core.y;
+                    resolveDomainSafeAnchor(bestDef.domain, frontX, frontY, bestDef.rallyX, bestDef.rallyY, scratchAnchorXY);
+                    bestDef.transitionState(SquadState.DEFEND_BASE, scratchAnchorXY[0], scratchAnchorXY[1]);
+                    recalled++;
+                }
+            }else if(decision == InterceptDecision.COUNTER_STRIKE_WINDOW){
+                counterStrikeWindowActive = true;
+            }else if(decision == InterceptDecision.MID_ROUTE_INTERCEPT){
+                float meetX = cl.centroidX * 0.48f + cl.predTargetX * 0.52f;
+                float meetY = cl.centroidY * 0.48f + cl.predTargetY * 0.52f;
+                boolean mostlyAir = cl.isAirDominant();
+
+                // 1. Always refresh an existing INTERCEPT squad already tracking this cluster (even at cap)
+                EnemySquad existingTracker = null;
+                float bestTrackDistSq = 520f * 520f;
+                for(int s = 0; s < squads.size; s++){
+                    EnemySquad sq = squads.get(s);
+                    if(sq.state != SquadState.INTERCEPT) continue;
+                    if(mostlyAir && !sq.canHitAir) continue;
+                    if(!mostlyAir && !sq.canHitGround) continue;
+                    float dx = sq.interceptTargetX - meetX;
+                    float dy = sq.interceptTargetY - meetY;
+                    float dSq = dx * dx + dy * dy;
+                    if(dSq <= bestTrackDistSq){
+                        bestTrackDistSq = dSq;
+                        existingTracker = sq;
+                    }
+                }
+                if(existingTracker != null){
+                    resolveDomainSafeAnchor(existingTracker.domain, meetX, meetY, existingTracker.centroidX, existingTracker.centroidY, scratchAnchorXY);
+                    existingTracker.interceptTargetX = scratchAnchorXY[0];
+                    existingTracker.interceptTargetY = scratchAnchorXY[1];
+                    existingTracker.setGoal(scratchAnchorXY[0], scratchAnchorXY[1]);
+                }else if(interceptsDispatched < 2){
+                    // 2. Draft a fresh counter-domain squad if below the 2-squad intercept cap
+                    EnemySquad bestIntercepter = null;
+                    float bestScore = Float.NEGATIVE_INFINITY;
+                    boolean navalCanReachMeet = grid.findNearestPassableCell(TacticalDomain.NAVAL, meetX, meetY, 10, scratchCell);
+                    for(int s = 0; s < squads.size; s++){
+                        EnemySquad sq = squads.get(s);
+                        if(sq.archetype == TacticalArchetype.FIELD_REPAIR || sq.isPureSupportSquad()) continue;
+                        if(sq.state == SquadState.DEFEND_BASE || sq.state == SquadState.RETREAT
+                            || sq.state == SquadState.INTERCEPT) continue;
+                        if(sq.committingCoreRush || isFinishingPlayerCore(sq)) continue;
+                        if(sq.state != SquadState.RALLY && sq.combatLocked) continue;
+                        if(sq.domain == TacticalDomain.NAVAL && !navalCanReachMeet) continue;
+                        if(mostlyAir && !sq.canHitAir) continue;
+                        if(!mostlyAir && !sq.canHitGround) continue;
+                        if(sq.currentCombatPower < 4f) continue;
+
+                        float dx = sq.centroidX - meetX;
+                        float dy = sq.centroidY - meetY;
+                        float dist = (float)Math.sqrt(dx * dx + dy * dy);
+                        if(dist > 780f) continue;
+
+                        float score = sq.currentCombatPower * 3f - dist * 0.12f;
+                        if(sq.archetype == TacticalArchetype.SKIRMISH_KITE || sq.archetype == TacticalArchetype.DECAPITATE){
+                            score += 25f;
+                        }
+                        if(score > bestScore){
+                            bestScore = score;
+                            bestIntercepter = sq;
+                        }
+                    }
+                    if(bestIntercepter != null){
+                        resolveDomainSafeAnchor(bestIntercepter.domain, meetX, meetY, bestIntercepter.centroidX, bestIntercepter.centroidY, scratchAnchorXY);
+                        bestIntercepter.interceptTargetX = scratchAnchorXY[0];
+                        bestIntercepter.interceptTargetY = scratchAnchorXY[1];
+                        bestIntercepter.transitionState(SquadState.INTERCEPT, scratchAnchorXY[0], scratchAnchorXY[1]);
+                        interceptsDispatched++;
+                    }
+                }
+            }
+        }
+        return earlyRecallMask;
+    }
+
+    private boolean hasConfirmedThrustNear(float x, float y, float radiusWorld){
+        float rSq = radiusWorld * radiusWorld;
+        for(int ci = 0; ci < TacticalFieldGrid.MAX_THRUST_CLUSTERS; ci++){
+            TacticalFieldGrid.HostileThrustCluster cl = grid.getThrustCluster(ci);
+            if(!cl.isConfirmed()) continue;
+            float dx = cl.centroidX - x;
+            float dy = cl.centroidY - y;
+            if(dx * dx + dy * dy <= rSq) return true;
+            float mdx = (cl.centroidX * 0.5f + cl.predTargetX * 0.5f) - x;
+            float mdy = (cl.centroidY * 0.5f + cl.predTargetY * 0.5f) - y;
+            if(mdx * mdx + mdy * mdy <= rSq) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Positions a dedicated FIELD_REPAIR mobile triage squad safely behind the highest-priority active
+     * frontline squad (preferring T3-T5 heavy packs or squads with rotating/wounded units).
+     */
+    private void assignFieldRepairMission(EnemySquad repairSq){
+        // Preserve mobile triage station if ambushed and taking heavy losses
+        if(repairSq.getEffectiveHpRatio() < 0.45f && repairSq.secondsSinceLastDamage < 3.0f){
+            repairSq.assignedRepairSquadId = -1;
+            updateSafeRetreatPoint(repairSq);
+            repairSq.transitionState(SquadState.RETREAT, repairSq.rallyX, repairSq.rallyY);
+            return;
+        }
+
+        EnemySquad bestFront = null;
+        float bestScore = Float.NEGATIVE_INFINITY;
+        for(int i = 0; i < squads.size; i++){
+            EnemySquad cand = squads.get(i);
+            if(cand == repairSq || cand.isPureSupportSquad()) continue;
+            if(cand.state != SquadState.FOCUSED_PUSH
+                && cand.state != SquadState.FLANK_RAID
+                && cand.state != SquadState.INTERCEPT
+                && cand.state != SquadState.DEFEND_BASE
+                && cand.state != SquadState.RETREAT){
+                continue;
+            }
+            float dx = cand.centroidX - repairSq.centroidX;
+            float dy = cand.centroidY - repairSq.centroidY;
+            float dist = (float)Math.sqrt(dx * dx + dy * dy);
+            float score = cand.currentCombatPower * 2.5f
+                + (cand.tierBracket == TierBracket.HEAVY ? 65f : (cand.tierBracket == TierBracket.STRIKE ? 30f : 0f))
+                + cand.woundedRotatingCount * 40f
+                + (1f - cand.getEffectiveHpRatio()) * 90f
+                - dist * 0.08f;
+            if(cand.id == repairSq.assignedRepairSquadId){
+                score += 25f;
+            }
+            if(score > bestScore){
+                bestScore = score;
+                bestFront = cand;
+            }
+        }
+
+        if(bestFront != null){
+            repairSq.assignedRepairSquadId = bestFront.id;
+            float threatX = bestFront.sharedFocusTarget != null ? bestFront.sharedFocusTarget.getX() : bestFront.targetX;
+            float threatY = bestFront.sharedFocusTarget != null ? bestFront.sharedFocusTarget.getY() : bestFront.targetY;
+            TacticalMicroPolicy.computeSupportSafePosition(
+                bestFront.centroidX, bestFront.centroidY, threatX, threatY, 155f, scratchSupportXY
+            );
+            float safeX = Math.max(32f, Math.min(world.unitWidth() - 32f, scratchSupportXY[0]));
+            float safeY = Math.max(32f, Math.min(world.unitHeight() - 32f, scratchSupportXY[1]));
+            // Refuse to park the mobile repair station inside lethal enemy turret coverage
+            int safeCx = grid.worldToCellX(safeX);
+            int safeCy = grid.worldToCellY(safeY);
+            if(grid.getThreatForDomain(repairSq.domain, safeCx, safeCy) > 65f){
+                safeX = repairSq.rallyX;
+                safeY = repairSq.rallyY;
+            }
+            repairSq.transitionState(SquadState.FOCUSED_PUSH, safeX, safeY);
+        }else{
+            repairSq.assignedRepairSquadId = -1;
+            repairSq.transitionState(SquadState.RALLY, repairSq.rallyX, repairSq.rallyY);
+        }
+    }
+
+    /**
+     * Orchestrates doctrine-driven multi-squad timing coordination (Feint + Main Blow and Staging-Line
+     * Synchronized Assault) plus ASSAULT/ARTILLERY breach commitment locking.
      */
     private void orchestrateMultiSquadCoordination(float dtSec, int topThreatenedOwnIdx){
         boolean ownCrisis = topThreatenedOwnIdx >= 0
@@ -933,10 +1452,13 @@ public class EnemyTheaterCommander{
         int offensiveReadyCount = 0;
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
-            boolean offensive = (sq.state == SquadState.FOCUSED_PUSH || sq.state == SquadState.FLANK_RAID);
-            if(!offensive){
+            boolean offensive = (sq.state == SquadState.FOCUSED_PUSH || sq.state == SquadState.FLANK_RAID)
+                && sq.archetype != TacticalArchetype.FIELD_REPAIR;
+            if(!offensive || sq.committingCoreRush){
                 sq.clearCoordination();
-                sq.breachCommitmentLocked = false;
+                if(!offensive){
+                    sq.breachCommitmentLocked = false;
+                }
                 continue;
             }
             offensiveReadyCount++;
@@ -976,7 +1498,7 @@ public class EnemyTheaterCommander{
                 boolean allPartnersArrived = (sq.coordMode == CoordMode.STAGING_SYNC)
                     && areAllSyncPartnersArrived(sq.coordGroupId);
 
-                if(TacticalDoctrinePolicy.shouldReleaseHoldEarly(
+                if(!activeDoctrine.usesStagingHold || TacticalDoctrinePolicy.shouldReleaseHoldEarly(
                     sq.coordMode, sq.holdElapsedSec, sq.holdMaxSec, lostRatio,
                     anyPlayerCoreLowHp, ownCrisis, allPartnersArrived
                 )){
@@ -991,8 +1513,8 @@ public class EnemyTheaterCommander{
             }
         }
 
-        // 2. Assign new progressive mid/late-game coordination pairs (never stalls early maps)
-        if(playerCorelessHuntActive || ownCrisis || anyPlayerCoreLowHp) return;
+        // 2. Assign doctrine-driven coordination pairs (BLITZ & ALL_IN_GAMBLE never hold at staging lines)
+        if(playerCorelessHuntActive || ownCrisis || anyPlayerCoreLowHp || !activeDoctrine.usesStagingHold) return;
         if(!TacticalDoctrinePolicy.shouldEnableMultiSquadCoordination(mapIntensity, activeDoctrine, offensiveReadyCount)){
             return;
         }
@@ -1002,7 +1524,8 @@ public class EnemyTheaterCommander{
         EnemySquad mainHoldCandidate = null;
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
-            if(sq.coordMode != CoordMode.NONE) continue;
+            if(sq.coordMode != CoordMode.NONE || sq.committingCoreRush
+                || sq.archetype == TacticalArchetype.FIELD_REPAIR) continue;
             float dx = sq.targetX - sq.centroidX;
             float dy = sq.targetY - sq.centroidY;
             if(dx * dx + dy * dy < 260f * 260f) continue;
@@ -1041,7 +1564,8 @@ public class EnemyTheaterCommander{
         EnemySquad secondPush = null;
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
-            if(sq.coordMode != CoordMode.NONE || sq.state != SquadState.FOCUSED_PUSH) continue;
+            if(sq.coordMode != CoordMode.NONE || sq.state != SquadState.FOCUSED_PUSH
+                || sq.committingCoreRush || sq.archetype == TacticalArchetype.FIELD_REPAIR) continue;
             float dx = sq.targetX - sq.centroidX;
             float dy = sq.targetY - sq.centroidY;
             if(dx * dx + dy * dy < 260f * 260f) continue;
@@ -1110,18 +1634,95 @@ public class EnemyTheaterCommander{
         }
     }
 
+    /**
+     * Picks the best player core for {@code sq} using dual-domain blind-spot scoring (air vs ground)
+     * plus hot-breach convergence bonuses.
+     */
+    private int pickBestHostileCoreIndexForSquad(EnemySquad sq, boolean preferSecondary){
+        if(hostileCoreCount <= 0) return -1;
+        if(hostileCoreCount == 1) return 0;
+
+        if(sq.domain != TacticalDomain.AIR && sq.isUnreachableStalled()){
+            sq.targetCoreFallbackIndex = (sq.targetCoreFallbackIndex + 1) % hostileCoreCount;
+            sq.stalledSec = 0f;
+        }
+        if(sq.targetCoreFallbackIndex > 0){
+            return sq.targetCoreFallbackIndex % hostileCoreCount;
+        }
+
+        int bestIdx = 0;
+        float bestScore = Float.NEGATIVE_INFINITY;
+        for(int i = 0; i < hostileCoreCount; i++){
+            HostileCoreRecord hc = hostileCores[i];
+            int cx = grid.worldToCellX(hc.x);
+            int cy = grid.worldToCellY(hc.y);
+            float ownThreat = sq.domain.usesAirThreat ? hc.airAreaThreat : hc.groundAreaThreat;
+            float oppThreat = sq.domain.usesAirThreat ? hc.groundAreaThreat : hc.airAreaThreat;
+            float cas = grid.getEffectiveCasualty(cx, cy, sq.domain);
+            float dx = hc.x - sq.centroidX;
+            float dy = hc.y - sq.centroidY;
+            float dist = (float)Math.sqrt(dx * dx + dy * dy);
+            boolean hotBreach = grid.hasNearbyHotBreach(sq.domain, hc.x, hc.y, 280f);
+
+            float score = TacticalStrategyPolicy.scorePlayerCoreVulnerabilityDualDomain(
+                hc.strategicValue, ownThreat, oppThreat, cas, dist, hotBreach
+            );
+            if(hc.healthRatio < 0.50f){
+                score *= 1.35f;
+            }
+            if(preferSecondary && i == 0 && !hotBreach && hc.healthRatio > 0.45f){
+                score *= 0.65f;
+            }
+            if(score > bestScore){
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    }
+
+    /** Assigns DECAPITATE squads to exploit nearby hot breaches or dive the dual-domain softest player core. */
+    private void assignDecapitateTarget(EnemySquad sq){
+        float breachRadius = 640f * activeDoctrine.breachExploitRadiusMult;
+        TacticalFieldGrid.HotBreach breach = grid.findBestHotBreach(sq.domain, sq.centroidX, sq.centroidY, breachRadius);
+        if(breach != null && hostileCoreCount > 0){
+            int nearCore = findNearestHostileCore(breach.worldX, breach.worldY);
+            if(nearCore >= 0){
+                HostileCoreRecord hc = hostileCores[nearCore];
+                float dx = sq.centroidX - breach.worldX;
+                float dy = sq.centroidY - breach.worldY;
+                float bDistSq = dx * dx + dy * dy;
+                float cdx = hc.x - sq.centroidX;
+                float cdy = hc.y - sq.centroidY;
+                float sCoreDistSq = cdx * cdx + cdy * cdy;
+                float bcdx = hc.x - breach.worldX;
+                float bcdy = hc.y - breach.worldY;
+                float bCoreDistSq = bcdx * bcdx + bcdy * bcdy;
+                // Funnel through breach ONLY when the breach actually lies closer to the core than we do
+                if(bDistSq > 130f * 130f && bDistSq < 540f * 540f
+                    && bDistSq < sCoreDistSq && bCoreDistSq < sCoreDistSq){
+                    sq.transitionState(SquadState.FOCUSED_PUSH, breach.worldX, breach.worldY);
+                    return;
+                }
+                sq.transitionState(SquadState.FOCUSED_PUSH, hc.x, hc.y);
+                return;
+            }
+        }
+        int pickIdx = pickBestHostileCoreIndexForSquad(sq, false);
+        if(pickIdx >= 0){
+            sq.transitionState(SquadState.FOCUSED_PUSH, hostileCores[pickIdx].x, hostileCores[pickIdx].y);
+        }else{
+            assignFlankRaidTarget(sq);
+        }
+    }
+
     private void assignFocusedPushTarget(EnemySquad sq, @Nullable EnemySquad vanguard){
         float tx, ty;
-        if(hostileCoreCount > 0){
-            // Cycle to next player core if a non-air squad stalled on an unreachable island/cliff core
-            if(hostileCoreCount >= 2 && sq.domain != TacticalDomain.AIR && sq.isUnreachableStalled()){
-                sq.targetCoreFallbackIndex = (sq.targetCoreFallbackIndex + 1) % hostileCoreCount;
-                sq.stalledSec = 0f;
-            }
-            int pickIdx = sq.targetCoreFallbackIndex % hostileCoreCount;
+        int pickIdx = pickBestHostileCoreIndexForSquad(sq, false);
+        if(pickIdx >= 0){
             tx = hostileCores[pickIdx].x;
             ty = hostileCores[pickIdx].y;
-        }else if(grid.findBestWeakpointCell(sq.domain, sq.role.threatWeight, sq.role.casualtyWeight, scratchCell) > 0f){
+        }else if(grid.findBestWeakpointCell(sq.domain, sq.getActiveThreatWeight(), sq.getActiveCasualtyWeight(), scratchCell) > 0f){
             tx = grid.cellToWorldX(scratchCell[0]);
             ty = grid.cellToWorldY(scratchCell[1]);
         }else{
@@ -1139,19 +1740,19 @@ public class EnemyTheaterCommander{
 
     private void assignFlankRaidTarget(EnemySquad sq){
         float tx, ty;
-        // Multi-core split: harass secondary player core (index 1+) or exposed backline power/launch infrastructure
-        if(hostileCoreCount >= 2){
-            if(sq.domain != TacticalDomain.AIR && sq.isUnreachableStalled()){
-                sq.targetCoreFallbackIndex = (sq.targetCoreFallbackIndex + 1) % hostileCoreCount;
-                sq.stalledSec = 0f;
-            }
-            int pickIdx = (1 + (sq.id % (hostileCoreCount - 1)) + sq.targetCoreFallbackIndex) % hostileCoreCount;
+        // Under ECONOMIC_RAID or active counter-strike window, strongly prefer exposed backline economy hubs first
+        if(hasSecondaryBacklineTarget
+            && (activeDoctrine == TheaterDoctrine.ECONOMIC_RAID || counterStrikeWindowActive || hostileCoreCount <= 1)){
+            tx = secondaryBacklineX;
+            ty = secondaryBacklineY;
+        }else if(hostileCoreCount >= 2){
+            int pickIdx = pickBestHostileCoreIndexForSquad(sq, true);
             tx = hostileCores[pickIdx].x;
             ty = hostileCores[pickIdx].y;
         }else if(hasSecondaryBacklineTarget){
             tx = secondaryBacklineX;
             ty = secondaryBacklineY;
-        }else if(grid.findBestWeakpointCell(sq.domain, sq.role.threatWeight, sq.role.casualtyWeight, scratchCell) > 0f){
+        }else if(grid.findBestWeakpointCell(sq.domain, sq.getActiveThreatWeight(), sq.getActiveCasualtyWeight(), scratchCell) > 0f){
             tx = grid.cellToWorldX(scratchCell[0]);
             ty = grid.cellToWorldY(scratchCell[1]);
         }else if(hostileCoreCount == 1){
@@ -1197,14 +1798,88 @@ public class EnemyTheaterCommander{
     }
 
     private void updateSafeRetreatPoint(EnemySquad sq){
+        // Prefer a safe nearby FIELD_REPAIR triage station if one is closer than our own core
+        float bestDistSq = Float.MAX_VALUE;
+        boolean foundTriage = false;
+        float triageX = sq.rallyX;
+        float triageY = sq.rallyY;
+
         int coreIdx = findNearestOwnCore(sq.centroidX, sq.centroidY);
         if(coreIdx >= 0){
             OwnCoreRecord core = ownCores[coreIdx];
             sq.stagingCoreX = core.x;
             sq.stagingCoreY = core.y;
-            sq.rallyX = core.frontlineX;
-            sq.rallyY = core.frontlineY;
+            resolveDomainSafeAnchor(sq.domain, core.frontlineX, core.frontlineY, sq.rallyX, sq.rallyY, scratchAnchorXY);
+            sq.rallyX = scratchAnchorXY[0];
+            sq.rallyY = scratchAnchorXY[1];
+            float cdx = sq.rallyX - sq.centroidX;
+            float cdy = sq.rallyY - sq.centroidY;
+            bestDistSq = cdx * cdx + cdy * cdy;
         }
+
+        for(int i = 0; i < squads.size; i++){
+            EnemySquad rep = squads.get(i);
+            if(rep == sq || rep.archetype != TacticalArchetype.FIELD_REPAIR || rep.members.size == 0) continue;
+            int rcx = grid.worldToCellX(rep.centroidX);
+            int rcy = grid.worldToCellY(rep.centroidY);
+            if(!grid.canPass(sq.domain, rcx, rcy)) continue;
+            if(grid.getThreatForDomain(sq.domain, rcx, rcy) > 35f) continue;
+            float dx = rep.centroidX - sq.centroidX;
+            float dy = rep.centroidY - sq.centroidY;
+            float dSq = dx * dx + dy * dy;
+            if(dSq < bestDistSq * 0.72f){
+                bestDistSq = dSq;
+                triageX = rep.centroidX;
+                triageY = rep.centroidY;
+                foundTriage = true;
+            }
+        }
+        if(foundTriage){
+            sq.rallyX = triageX;
+            sq.rallyY = triageY;
+        }
+    }
+
+    /**
+     * Resolves a desired macro rally/defense/retreat/intercept coordinate onto the nearest coarse cell
+     * passable by {@code domain}, preventing NAVAL squads from ever receiving inland dry-land goals
+     * and keeping GROUND squads off deep water or natural cliffs.
+     */
+    private void resolveDomainSafeAnchor(
+        TacticalDomain domain,
+        float desiredX,
+        float desiredY,
+        float fallbackX,
+        float fallbackY,
+        float[] outXY
+    ){
+        if(domain == TacticalDomain.AIR || !grid.hasCommittedSnapshot()){
+            outXY[0] = desiredX;
+            outXY[1] = desiredY;
+            return;
+        }
+        if(grid.findNearestPassableCell(domain, desiredX, desiredY, 12, scratchCell)){
+            outXY[0] = grid.cellToWorldX(scratchCell[0]);
+            outXY[1] = grid.cellToWorldY(scratchCell[1]);
+        }else{
+            outXY[0] = fallbackX;
+            outXY[1] = fallbackY;
+        }
+    }
+
+    private int findNearestHostileCore(float x, float y){
+        int best = -1;
+        float bestDistSq = Float.MAX_VALUE;
+        for(int i = 0; i < hostileCoreCount; i++){
+            float dx = hostileCores[i].x - x;
+            float dy = hostileCores[i].y - y;
+            float dSq = dx * dx + dy * dy;
+            if(dSq < bestDistSq){
+                bestDistSq = dSq;
+                best = i;
+            }
+        }
+        return best;
     }
 
     private boolean isFinishingPlayerCore(EnemySquad sq){
@@ -1235,12 +1910,15 @@ public class EnemyTheaterCommander{
         return best;
     }
 
-    private @Nullable EnemySquad findNearestCompatibleFallbackSquad(TacticalDomain domain, float x, float y){
+    private @Nullable EnemySquad findNearestCompatibleFallbackSquad(
+        TacticalDomain domain, boolean isSupport, float x, float y
+    ){
         EnemySquad best = null;
         float bestDistSq = Float.MAX_VALUE;
         for(int i = 0; i < squads.size; i++){
             EnemySquad sq = squads.get(i);
             if(sq.domain != domain) continue;
+            if(!isSupport && sq.archetype == TacticalArchetype.FIELD_REPAIR) continue;
             float dx = sq.centroidX - x;
             float dy = sq.centroidY - y;
             float dSq = dx * dx + dy * dy;
@@ -1249,7 +1927,9 @@ public class EnemyTheaterCommander{
                 best = sq;
             }
         }
-        return best != null ? best : (squads.size > 0 ? squads.first() : null);
+        // Never fold a unit into an incompatible domain squad (e.g., naval boat into ground squad);
+        // returning null keeps it on its safe native controller until a matching-domain squad opens up.
+        return best;
     }
 
     private static int defenseSeverityRank(DefenseResponse r){

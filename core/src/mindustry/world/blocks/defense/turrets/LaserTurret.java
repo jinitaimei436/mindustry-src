@@ -57,6 +57,12 @@ public class LaserTurret extends PowerTurret{
         }
 
         @Override
+        protected boolean canContinueIdleBackoff(){
+            // LaserTurret counts reloadCounter down from reload -> 0 during cooldown.
+            return false;
+        }
+
+        @Override
         public void placed(){
             super.placed();
 

@@ -13,6 +13,7 @@ import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.game.*;
 import mindustry.game.EventType.*;
@@ -74,12 +75,14 @@ public class LandingPad extends Block{
             if(!build.accessible() || !item.isOnPlanet(state.getPlanet()) || !item.unlockedNow()) return;
 
             build.config = item;
+            build.padBackoff = 0;
         });
 
         configClear((LandingPadBuild build) -> {
             if(!build.accessible()) return;
 
             build.config = null;
+            build.padBackoff = 0;
         });
     }
 
@@ -142,10 +145,13 @@ public class LandingPad extends Block{
         public float arrivingTimer = 0f;
         public @Nullable Item arriving;
         public float liquidRemoved;
+        protected transient int padBackoff;
+        private transient boolean padBackoffBlocked;
 
         public void handleLanding(){
             if(config == null) return;
 
+            padBackoff = 0;
             cooldown = 1f;
             arriving = config;
             arrivingTimer = 0f;
@@ -155,6 +161,43 @@ public class LandingPad extends Block{
             if(state.isCampaign() && !isFake()){
                 state.rules.sector.info.importCooldownTimers.put(config, 0f);
             }
+        }
+
+        @Override
+        public void onProximityUpdate(){
+            super.onProximityUpdate();
+            padBackoff = 0;
+        }
+
+        @Override
+        public int removeStack(Item item, int amount){
+            padBackoff = 0;
+            return super.removeStack(item, amount);
+        }
+
+        @Override
+        public boolean tryFastBackoffTick(){
+            if(padBackoff <= 0) return false;
+            boolean hasLiquid = consumeLiquid != null && liquids != null && liquids.get(consumeLiquid) >= consumeLiquidAmount;
+            float expectedEff = hasLiquid ? 1f : 0f;
+            boolean stillValid = LogicOptimizer.isEnabled()
+                && enabled
+                && !cheating()
+                && block.updateConsumers.length == 0
+                && block.optionalConsumers.length == 0
+                && block.nonOptionalConsumers.length == 1
+                && efficiency == expectedEff
+                && arriving == null
+                && cooldown <= 0f
+                && (padBackoffBlocked ? items.total() > 0 : (config == null && items.total() == 0));
+            if(stillValid){
+                updateTimers();
+                padBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
+            }
+            padBackoff = 0;
+            return false;
         }
 
         public boolean accessible(){
@@ -335,8 +378,11 @@ public class LandingPad extends Block{
                 }
             }
 
+            boolean attemptedDump = false;
+            boolean dumped = false;
             if(items.total() > 0){
-                dumpAccumulate(config == null || items.get(config) != items.total() ? null : config);
+                attemptedDump = canDumpAccumulateThisTick();
+                dumped = dumpAccumulate(config == null || items.get(config) != items.total() ? null : config);
             }
 
             if(arriving == null){
@@ -354,6 +400,22 @@ public class LandingPad extends Block{
                     }else{
                         //queue landing for next frame
                         waiting.get(config, () -> new Seq<>(false)).add(this);
+                    }
+                }
+            }
+
+            if(arriving == null && cooldown <= 0f && block.updateConsumers.length == 0 && block.optionalConsumers.length == 0 && block.nonOptionalConsumers.length == 1){
+                if(items.total() > 0 && attemptedDump && !dumped){
+                    int backoff = LogicOptimizer.getBlockedLandingPadBackoffFrames();
+                    if(backoff > 0){
+                        padBackoff = backoff;
+                        padBackoffBlocked = true;
+                    }
+                }else if(config == null && items.total() == 0){
+                    int backoff = LogicOptimizer.getBlockedLandingPadBackoffFrames();
+                    if(backoff > 0){
+                        padBackoff = backoff;
+                        padBackoffBlocked = false;
                     }
                 }
             }
@@ -481,6 +543,8 @@ public class LandingPad extends Block{
                 arrivingTimer = read.f();
                 liquidRemoved = read.f();
             }
+            padBackoff = 0;
+            padBackoffBlocked = false;
         }
 
         @Override

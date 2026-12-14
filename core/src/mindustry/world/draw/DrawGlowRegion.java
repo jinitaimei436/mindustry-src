@@ -37,12 +37,14 @@ public class DrawGlowRegion extends DrawBlock{
     @Override
     public void draw(Building build){
         if(build.warmup() <= 0.001f) return;
+        float glowFade = RenderOptimizer.getGlowRegionAlpha();
+        if(glowFade < 1f / 255f) return;
 
         float z = Draw.z();
         if(layer > 0) Draw.z(layer);
         Draw.blend(blending);
         Draw.color(color);
-        Draw.alpha((Mathf.absin(build.totalProgress(), glowScale, alpha) * glowIntensity + 1f - glowIntensity) * build.warmup() * alpha);
+        Draw.alpha((Mathf.absin(build.totalProgress(), glowScale, alpha) * glowIntensity + 1f - glowIntensity) * build.warmup() * alpha * glowFade);
         Draw.rect(region, build.x, build.y, build.totalProgress() * rotateSpeed + (rotate ? build.rotdeg() : 0f));
         Draw.reset();
         Draw.blend();

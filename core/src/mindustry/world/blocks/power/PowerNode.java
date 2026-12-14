@@ -202,7 +202,21 @@ public class PowerNode extends PowerBlock{
                 Lines.stroke(1f);
                 RenderOptimizer.recordSavedDraws(2);
             }
-            if(light) Drawf.light(sx, sy, ex, ey);
+            if(light){
+                float lightAlpha = 0.3f * (RenderOptimizer.isEnabled() ? Lod.alpha2 : 1f);
+                if(lightAlpha >= 1f / 255f){
+                    Drawf.light(sx, sy, ex, ey, 30f, Color.orange, lightAlpha);
+                }
+            }
+            return;
+        }
+
+        if(light && useLod && RenderOptimizer.isEnabled() && Lod.alpha2 < 0.999f){
+            Drawf.laser(laser, laserEnd, laserEnd, sx, sy, ex, ey, laserScale, false, useLod);
+            float lightAlpha = 0.3f * Lod.alpha2;
+            if(lightAlpha >= 1f / 255f){
+                Drawf.light(sx, sy, ex, ey, 30f, Color.orange, lightAlpha);
+            }
             return;
         }
 

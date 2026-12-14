@@ -28,6 +28,7 @@ import mindustry.type.*;
 import mindustry.ui.*;
 import mindustry.world.*;
 import mindustry.world.blocks.*;
+import mindustry.world.consumers.*;
 import mindustry.world.draw.*;
 import mindustry.world.meta.*;
 
@@ -225,7 +226,19 @@ public class Turret extends ReloadTurret{
 
         super.init();
         trackingRange = Math.max(range, trackingRange);
+        boolean idleConsumersOk = true;
+        for(int i = 0; i < nonOptionalConsumers.length; i++){
+            Consume c = nonOptionalConsumers[i];
+            if(c != consPower && c != ammoConsumer){
+                idleConsumersOk = false;
+                break;
+            }
+        }
+        supportsIdleBackoffConsumers = idleConsumersOk;
     }
+
+    protected @Nullable Consume ammoConsumer;
+    protected boolean supportsIdleBackoffConsumers = false;
 
     @Override
     public void load(){
@@ -310,6 +323,8 @@ public class Turret extends ReloadTurret{
         float lastRangeChange;
         protected transient int idleBackoff;
         private transient @Nullable Team lastIdleTeam;
+        private transient float lastIdlePowerStatus = -1f;
+        private transient float lastIdleAmmoEfficiency = -1f;
 
         @Override
         public void remove(){
@@ -532,8 +547,19 @@ public class Turret extends ReloadTurret{
             return true;
         }
 
+        protected float computeIdleAmmoEfficiency(){
+            return 1f;
+        }
+
         protected boolean canEnterIdleBackoff(){
-            return target == null
+            return supportsIdleBackoffConsumers
+                && reload > 0f
+                && enabled
+                && !cheating()
+                && !shouldConsume()
+                && efficiency == 0f
+                && optionalEfficiency == 0f
+                && target == null
                 && !alwaysShooting && !wasShooting && !isShooting
                 && !controlled() && !logicControlled() && !charging()
                 && warmupHold <= 0f
@@ -552,19 +578,41 @@ public class Turret extends ReloadTurret{
         }
 
         @Override
-        public void updateTile(){
-            if(idleBackoff > 0){
-                if(LogicOptimizer.isEnabled() && target == null && team == lastIdleTeam
-                    && !alwaysShooting && !controlled() && !logicControlled() && !charging()
-                    && activationTimer <= 0f && reloadCounter >= reload && !state.rules.fog
-                    && canContinueIdleBackoff()){
-                    idleBackoff--;
-                    LogicOptimizer.recordBackoffSkip();
-                    return;
-                }
-                idleBackoff = 0;
+        public boolean tryFastBackoffTick(){
+            if(idleBackoff <= 0) return false;
+            boolean powerStable = block.consPower == null
+                || (power != null && power.status == lastIdlePowerStatus);
+            boolean ammoStable = ammoConsumer == null
+                || (lastIdleAmmoEfficiency >= 0f && computeIdleAmmoEfficiency() == lastIdleAmmoEfficiency);
+            boolean consumersStable = supportsIdleBackoffConsumers && powerStable && ammoStable;
+            if(LogicOptimizer.isEnabled()
+                && enabled
+                && !cheating()
+                && consumersStable
+                && !shouldConsume()
+                && efficiency == 0f
+                && optionalEfficiency == 0f
+                && target == null
+                && team == lastIdleTeam
+                && !alwaysShooting
+                && !controlled()
+                && !logicControlled()
+                && !charging()
+                && activationTimer <= 0f
+                && reload > 0f
+                && reloadCounter >= reload
+                && !state.rules.fog
+                && canContinueIdleBackoff()){
+                idleBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
             }
+            idleBackoff = 0;
+            return false;
+        }
 
+        @Override
+        public void updateTile(){
             if(!validateTarget()) target = null;
             isShooting = alwaysShooting || (unit.controller() instanceof Player ? unit.isShooting() : logicControlled() ? logicShooting : target != null);
 
@@ -693,8 +741,13 @@ public class Turret extends ReloadTurret{
                 int maxSafeBackoff = Math.max(0, (int)(targetSearchInterval() * 0.5f) - 1);
                 int effectiveBackoff = Math.min(backoff, maxSafeBackoff);
                 if(effectiveBackoff > 0){
-                    idleBackoff = effectiveBackoff;
-                    lastIdleTeam = team;
+                    float ammoEff = ammoConsumer == null ? 1f : computeIdleAmmoEfficiency();
+                    if(ammoEff >= 0f){
+                        idleBackoff = effectiveBackoff;
+                        lastIdleTeam = team;
+                        lastIdlePowerStatus = power != null ? power.status : 1f;
+                        lastIdleAmmoEfficiency = ammoEff;
+                    }
                 }
             }
         }
@@ -953,6 +1006,8 @@ public class Turret extends ReloadTurret{
             }
             idleBackoff = 0;
             lastIdleTeam = null;
+            lastIdlePowerStatus = -1f;
+            lastIdleAmmoEfficiency = -1f;
         }
 
         @Override

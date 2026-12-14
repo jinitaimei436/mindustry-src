@@ -258,16 +258,19 @@ public class Conveyor extends Block implements Autotiler{
         }
 
         @Override
-        public void updateTile(){
-            if(jammedBackoff > 0){
-                if(LogicOptimizer.isEnabled() && len > 0 && Mathf.equal(timeScale, 1f)){
-                    jammedBackoff--;
-                    LogicOptimizer.recordBackoffSkip();
-                    return;
-                }
-                jammedBackoff = 0;
+        public boolean tryFastBackoffTick(){
+            if(jammedBackoff <= 0) return false;
+            if(LogicOptimizer.isEnabled() && enabled && !cheating() && !block.hasConsumers && efficiency == 1f && len > 0 && Mathf.equal(timeScale, 1f)){
+                jammedBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
             }
+            jammedBackoff = 0;
+            return false;
+        }
 
+        @Override
+        public void updateTile(){
             minitem = 1f;
             mid = 0;
 

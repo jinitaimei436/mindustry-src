@@ -1,6 +1,7 @@
 package mindustry.world.blocks.defense.turrets;
 
 import arc.struct.*;
+import arc.util.*;
 import mindustry.content.*;
 import mindustry.core.*;
 import mindustry.ctype.*;
@@ -43,7 +44,7 @@ public class LiquidTurret extends Turret{
 
     @Override
     public void init(){
-        consume(new ConsumeLiquidFilter(i -> ammoTypes.containsKey(i), 1f){
+        ammoConsumer = consume(new ConsumeLiquidFilter(i -> ammoTypes.containsKey(i), 1f){
 
             @Override
             public void update(Building build){
@@ -86,6 +87,19 @@ public class LiquidTurret extends Turret{
                 case currentAmmoType -> liquids.current();
                 default -> super.senseObject(sensor);
             };
+        }
+
+        @Override
+        protected float computeIdleAmmoEfficiency(){
+            if(liquids == null || !liquids.any()) return 0f;
+            Liquid cur = liquids.current();
+            float amt = liquids.currentAmount();
+            if(amt > 0f && ammoTypes.containsKey(cur)){
+                float ed = Time.delta * timeScale;
+                if(ed <= 0.00000001f) return 0f;
+                return Math.min(amt / ed, 1f);
+            }
+            return -1f;
         }
 
         @Override

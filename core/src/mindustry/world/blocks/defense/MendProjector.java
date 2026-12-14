@@ -93,20 +93,39 @@ public class MendProjector extends Block{
         }
 
         @Override
-        public void updateTile(){
-            if(mendBackoff > 0){
-                if(LogicOptimizer.isEnabled() && efficiency == lastMendEff && optionalEfficiency <= 0f && !isHealSuppressed()){
-                    float nextCharge = charge + heat * delta();
-                    if(nextCharge < reload){
-                        charge = nextCharge;
-                        mendBackoff--;
-                        LogicOptimizer.recordBackoffSkip();
-                        return;
-                    }
+        public boolean tryFastBackoffTick(){
+            if(mendBackoff <= 0) return false;
+            if(LogicOptimizer.isEnabled()
+                && enabled
+                && !cheating()
+                && block.updateConsumers.length == 0
+                && block.nonOptionalConsumers.length == 1
+                && block.nonOptionalConsumers[0] == block.consPower
+                && (block.optionalConsumers.length == 0
+                    || (block.optionalConsumers.length == 1
+                        && block.optionalConsumers[0] instanceof ConsumeItems ci
+                        && ci.multiplier == Consume.defaultMultiplier
+                        && !consumeTriggerValid()
+                        && (items == null || items.total() == 0)))
+                && power != null
+                && power.status == lastMendEff
+                && efficiency == lastMendEff
+                && optionalEfficiency <= 0f
+                && !isHealSuppressed()){
+                float nextCharge = charge + heat * delta();
+                if(nextCharge < reload){
+                    charge = nextCharge;
+                    mendBackoff--;
+                    LogicOptimizer.recordBackoffSkip();
+                    return true;
                 }
-                mendBackoff = 0;
             }
+            mendBackoff = 0;
+            return false;
+        }
 
+        @Override
+        public void updateTile(){
             boolean canHeal = !checkSuppression();
 
             smoothEfficiency = Mathf.lerpDelta(smoothEfficiency, efficiency, 0.08f);
@@ -186,9 +205,10 @@ public class MendProjector extends Block{
             Draw.alpha(heat * Mathf.absin(Time.time, 50f / Mathf.PI2, 1f) * 0.5f * Lod.alpha2);
             Draw.rect(topRegion, x, y);
 
-            if(RenderOptimizer.shouldDrawProjectorLines()){
+            float lineAlpha = RenderOptimizer.getProjectorLineAlpha();
+            if(lineAlpha >= 1f / 255f){
                 float f = 1f - (Time.time / 100f) % 1f;
-                Draw.alpha(Lod.alpha2);
+                Draw.alpha(lineAlpha);
                 Lines.stroke((2f * f + 0.2f) * heat);
                 Lines.square(x, y, Math.min(1f + (1f - f) * size * tilesize / 2f, size * tilesize/2f));
                 Lines.stroke(1f);

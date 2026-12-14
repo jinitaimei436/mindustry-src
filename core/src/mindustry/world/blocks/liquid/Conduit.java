@@ -256,16 +256,19 @@ public class Conduit extends LiquidBlock implements Autotiler{
         }
 
         @Override
-        public void updateTile(){
-            if(stagnantBackoff > 0){
-                if(LogicOptimizer.isEnabled()){
-                    stagnantBackoff--;
-                    LogicOptimizer.recordBackoffSkip();
-                    return;
-                }
-                stagnantBackoff = 0;
+        public boolean tryFastBackoffTick(){
+            if(stagnantBackoff <= 0) return false;
+            if(LogicOptimizer.isEnabled() && enabled && !cheating() && !block.hasConsumers && efficiency == 1f){
+                stagnantBackoff--;
+                LogicOptimizer.recordBackoffSkip();
+                return true;
             }
+            stagnantBackoff = 0;
+            return false;
+        }
 
+        @Override
+        public void updateTile(){
             float beforeAmt = liquids.currentAmount();
             smoothLiquid = Mathf.lerpDelta(smoothLiquid, beforeAmt / liquidCapacity, 0.05f);
 

@@ -208,29 +208,33 @@ public final class RenderOptimizer{
         inBlockLightPass = active;
     }
 
-    public static boolean shouldAcceptCircleLight(float x, float y, float radius, float opacity){
+    public static float getCircleLightOpacityScale(float x, float y, float radius, float opacity){
         int mode = getMode();
-        if(mode == RenderOptimizationPolicy.MODE_OFF) return true;
+        if(mode == RenderOptimizationPolicy.MODE_OFF) return 1f;
 
         if(viewportValid && RenderOptimizationPolicy.shouldClipLightsToViewport(mode)){
             if(!RenderOptimizationPolicy.isCircleInViewport(x, y, radius, viewMinX, viewMinY, viewMaxX, viewMaxY)){
-                return false;
+                return 0f;
             }
         }
 
-        boolean accepted = RenderOptimizationPolicy.shouldAcceptCircleLight(
+        float scale = RenderOptimizationPolicy.getCircleLightOpacityScale(
             mode,
             radius,
             opacity,
             acceptedCircleLightsThisFrame,
-            Lod.l2,
-            isHighDensity(),
+            currentZoomScale,
             inBlockLightPass
         );
-        if(accepted){
+        if(scale >= (1f / 255f)){
             acceptedCircleLightsThisFrame++;
+            return scale;
         }
-        return accepted;
+        return 0f;
+    }
+
+    public static boolean shouldAcceptCircleLight(float x, float y, float radius, float opacity){
+        return getCircleLightOpacityScale(x, y, radius, opacity) >= (1f / 255f);
     }
 
     public static boolean isRegionLightInViewport(float x, float y, float halfExtent){
@@ -300,16 +304,28 @@ public final class RenderOptimizer{
         return RenderOptimizationPolicy.shouldDrawBridgeEndCaps(getMode(), currentZoomScale, isHighDensity());
     }
 
+    public static float getBridgeArrowAlpha(){
+        return RenderOptimizationPolicy.getBridgeArrowAlpha(getMode(), currentZoomScale, Lod.alpha1);
+    }
+
     public static boolean shouldDrawBridgeArrows(){
-        return RenderOptimizationPolicy.shouldDrawBridgeArrows(getMode(), currentZoomScale, Lod.l1, isHighDensity());
+        return getBridgeArrowAlpha() >= (1f / 255f);
     }
 
     public static boolean shouldDrawProjectorOverlay(){
         return RenderOptimizationPolicy.shouldDrawProjectorOverlay(getMode(), Lod.l2, isHighDensity());
     }
 
+    public static float getProjectorLineAlpha(){
+        return RenderOptimizationPolicy.getProjectorLineAlpha(getMode(), currentZoomScale, Lod.alpha2);
+    }
+
     public static boolean shouldDrawProjectorLines(){
-        return RenderOptimizationPolicy.shouldDrawProjectorLines(getMode(), currentZoomScale, Lod.l2, isHighDensity());
+        return getProjectorLineAlpha() >= (1f / 255f);
+    }
+
+    public static float getGlowRegionAlpha(){
+        return RenderOptimizationPolicy.getGlowRegionAlpha(getMode(), Lod.alpha2);
     }
 
     public static boolean shouldSimplifyMultiDraw(){

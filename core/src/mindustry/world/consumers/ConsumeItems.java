@@ -9,9 +9,20 @@ import mindustry.world.meta.*;
 
 public class ConsumeItems extends Consume{
     public final ItemStack[] items;
+    private final boolean requiresPositiveItem;
 
     public ConsumeItems(ItemStack[] items){
         this.items = items;
+        boolean positive = false;
+        if(items != null){
+            for(var stack : items){
+                if(stack != null && stack.amount > 0){
+                    positive = true;
+                    break;
+                }
+            }
+        }
+        this.requiresPositiveItem = positive;
     }
 
     /** Mods.*/
@@ -49,7 +60,12 @@ public class ConsumeItems extends Consume{
 
     @Override
     public float efficiency(Building build){
-        return build.consumeTriggerValid() || build.items.has(items, multiplier.get(build)) ? 1f : 0f;
+        if(build.consumeTriggerValid()) return 1f;
+        if(multiplier == defaultMultiplier){
+            if(requiresPositiveItem && build.items.total() == 0) return 0f;
+            return build.items.has(items) ? 1f : 0f;
+        }
+        return build.items.has(items, multiplier.get(build)) ? 1f : 0f;
     }
 
     @Override
