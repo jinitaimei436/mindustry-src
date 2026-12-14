@@ -44,6 +44,9 @@ public class RenderOptimizationPolicyTests{
         assertTrue(RenderOptimizationPolicy.shouldDrawProjectorLines(off, 0.2f, true, true));
         assertTrue(RenderOptimizationPolicy.shouldDrawBlockStatus(off, true, true));
         assertFalse(RenderOptimizationPolicy.shouldSimplifyMultiDraw(off, false, true));
+        assertFalse(RenderOptimizationPolicy.shouldSimplifyIdleTurret(off, 0.2f, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawIdleTurretShadow(off, 0.2f, true));
+        assertFalse(RenderOptimizationPolicy.shouldUseSimpleTiledLiquid(off, 0.2f, true));
         assertTrue(RenderOptimizationPolicy.shouldDrawBlockCracks(off, false, true));
         assertTrue(RenderOptimizationPolicy.shouldAcceptCircleLight(off, 10f, 0.1f, 9999, false, true));
 
@@ -254,5 +257,43 @@ public class RenderOptimizationPolicyTests{
         assertEquals(0f, RenderOptimizationPolicy.normalizeZoomScale(Float.NaN, 2f), 1e-5f);
         assertEquals(0f, RenderOptimizationPolicy.normalizeZoomScale(Float.POSITIVE_INFINITY, 2f), 1e-5f);
         assertEquals(2.0f, RenderOptimizationPolicy.normalizeZoomScale(2.0f, Float.NaN), 1e-5f);
+    }
+
+    @Test
+    void stage2TurretLiquidAndBridgeThresholdsFollowBalancedStrategy(){
+        int off = RenderOptimizationPolicy.MODE_OFF;
+        int std = RenderOptimizationPolicy.MODE_STANDARD;
+        int agg = RenderOptimizationPolicy.MODE_AGGRESSIVE;
+
+        // MODE_OFF never simplifies idle turrets, turret shadows, or tiled liquids
+        assertFalse(RenderOptimizationPolicy.shouldSimplifyIdleTurret(off, 0.5f, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawIdleTurretShadow(off, 0.5f, true));
+        assertFalse(RenderOptimizationPolicy.shouldUseSimpleTiledLiquid(off, 0.5f, true));
+
+        // Standard mode at normal mega-base zoom (~1.6f): simplifies idle multi-part turrets,
+        // merges 4x4 tiled liquids, hides bridge end-caps, while still keeping turret shadows.
+        assertTrue(RenderOptimizationPolicy.shouldSimplifyIdleTurret(std, 1.6f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawIdleTurretShadow(std, 1.6f, false));
+        assertTrue(RenderOptimizationPolicy.shouldUseSimpleTiledLiquid(std, 1.6f, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(std, 1.6f, false));
+
+        // Standard mode zoomed far out (< 1.15f): also trims tiny idle turret shadows.
+        assertFalse(RenderOptimizationPolicy.shouldDrawIdleTurretShadow(std, 1.0f, false));
+
+        // Standard mode zoomed in close (>= 2.2f): restores full multi-part turrets, tiled liquids, and bridge end-caps.
+        assertFalse(RenderOptimizationPolicy.shouldSimplifyIdleTurret(std, 2.0f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawIdleTurretShadow(std, 2.0f, false));
+        assertFalse(RenderOptimizationPolicy.shouldUseSimpleTiledLiquid(std, 2.2f, false));
+        assertTrue(RenderOptimizationPolicy.shouldDrawBridgeEndCaps(std, 1.8f, false));
+
+        // Aggressive mode uses higher thresholds and activates immediately under highDensity.
+        assertTrue(RenderOptimizationPolicy.AGGRESSIVE_TURRET_FULL_PARTS_MIN_SCALE > RenderOptimizationPolicy.STANDARD_TURRET_FULL_PARTS_MIN_SCALE);
+        assertTrue(RenderOptimizationPolicy.AGGRESSIVE_TILED_LIQUID_MIN_SCALE > RenderOptimizationPolicy.STANDARD_TILED_LIQUID_MIN_SCALE);
+        assertFalse(RenderOptimizationPolicy.shouldSimplifyIdleTurret(agg, 2.8f, false));
+        assertTrue(RenderOptimizationPolicy.shouldSimplifyIdleTurret(agg, 2.8f, true));
+        assertTrue(RenderOptimizationPolicy.shouldDrawIdleTurretShadow(agg, 2.2f, false));
+        assertFalse(RenderOptimizationPolicy.shouldDrawIdleTurretShadow(agg, 2.2f, true));
+        assertFalse(RenderOptimizationPolicy.shouldUseSimpleTiledLiquid(agg, 3.0f, false));
+        assertTrue(RenderOptimizationPolicy.shouldUseSimpleTiledLiquid(agg, 3.0f, true));
     }
 }

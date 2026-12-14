@@ -81,6 +81,7 @@ public class ForceProjector extends Block{
         ambientSound = Sounds.loopShield;
         ambientSoundVolume = 0.1f;
         flags = EnumSet.of(BlockFlag.shield);
+        drawCached = true;
 
         if(consumeCoolant){
             consume(coolantConsumer = new ConsumeCoolant(coolantConsumption)).boost().update(false);
@@ -289,9 +290,12 @@ public class ForceProjector extends Block{
         }
 
         @Override
-        public void draw(){
+        public void drawCached(){
             super.draw();
+        }
 
+        @Override
+        public void draw(){
             if(buildup > 0f){
                 Draw.alpha(buildup / shieldHealth * 0.75f);
                 Draw.z(Layer.blockAdditive);

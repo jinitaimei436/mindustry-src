@@ -70,17 +70,53 @@ public class DrawTurret extends DrawBlock{
         }
     }
 
+    public void drawBase(Building build){
+        if(base != null && base.found()){
+            Draw.rect(base, build.x, build.y);
+            Draw.color();
+        }
+    }
+
     @Override
     public void draw(Building build){
         Turret turret = (Turret)build.block;
         TurretBuild tb = (TurretBuild)build;
 
-        Draw.rect(base, build.x, build.y);
-        Draw.color();
+        if(!turret.drawCached){
+            drawBase(build);
+        }
 
-        Draw.z(shadowLayer);
+        boolean idleSimple = tb.isIdleForSimpleDraw();
+        if(idleSimple && parts.size > 0 && ammoParts.size == 0 && preview != null && preview.found() && preview != turret.region && RenderOptimizer.shouldSimplifyIdleTurret()){
+            boolean drawShadow = RenderOptimizer.shouldDrawIdleTurretShadow();
+            if(drawShadow){
+                Draw.z(shadowLayer);
+                Drawf.shadow(preview, build.x - turret.elevation, build.y - turret.elevation, tb.drawrot());
+            }
 
-        Drawf.shadow(preview, build.x + tb.recoilOffset.x - turret.elevation, build.y + tb.recoilOffset.y - turret.elevation, tb.drawrot());
+            Draw.z(turretLayer);
+            Draw.rect(preview, build.x, build.y, tb.drawrot());
+
+            if(liquid.found()){
+                Liquid toDraw = liquidDraw == null ? tb.liquids.current() : liquidDraw;
+                Drawf.liquid(liquid, build.x, build.y, tb.liquids.get(toDraw) / turret.liquidCapacity, toDraw.color.write(Tmp.c1).a(1f), tb.drawrot());
+            }
+
+            if(top.found()){
+                Draw.rect(top, build.x, build.y, tb.drawrot());
+            }
+
+            int saved = parts.size * 2 + (outline.found() ? 1 : 0) + (drawShadow ? 0 : 1);
+            if(saved > 0) RenderOptimizer.recordSavedDraws(saved);
+            return;
+        }
+
+        if(!idleSimple || RenderOptimizer.shouldDrawIdleTurretShadow()){
+            Draw.z(shadowLayer);
+            Drawf.shadow(preview, build.x + tb.recoilOffset.x - turret.elevation, build.y + tb.recoilOffset.y - turret.elevation, tb.drawrot());
+        }else{
+            RenderOptimizer.recordSavedDraws(1);
+        }
 
         Draw.z(turretLayer);
 

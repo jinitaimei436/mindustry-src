@@ -219,6 +219,10 @@ public class Turret extends ReloadTurret{
             disableOverlapCheck = true;
         }
 
+        if(drawer instanceof DrawTurret){
+            drawCached = true;
+        }
+
         super.init();
         trackingRange = Math.max(range, trackingRange);
     }
@@ -483,8 +487,27 @@ public class Turret extends ReloadTurret{
         }
 
         @Override
+        public void drawCached(){
+            if(drawer instanceof DrawTurret dt){
+                dt.drawBase(this);
+            }
+        }
+
+        @Override
         public void draw(){
             drawer.draw(this);
+        }
+
+        /** Returns true when this turret is completely stationary/idle (no recoil, heat, warmup, charge, or reload animation). */
+        public boolean isIdleForSimpleDraw(){
+            return !isShooting
+                && shootWarmup <= 0.0001f
+                && heat <= 0.0001f
+                && curRecoil <= 0.0001f
+                && charge <= 0.0001f
+                && (reloadCounter >= reload || reload <= 0.0001f)
+                && recoilOffset.isZero(0.0001f)
+                && areRecoilsZero();
         }
 
         @Override

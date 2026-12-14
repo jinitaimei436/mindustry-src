@@ -45,8 +45,18 @@ public final class RenderOptimizationPolicy{
     /** Bridge arrow & connector detail zoom thresholds (Standard: full vanilla when zoomed in, simplified when zoomed out). */
     public static final float STANDARD_BRIDGE_ARROW_MIN_SCALE = 1.8f;
     public static final float AGGRESSIVE_BRIDGE_ARROW_MIN_SCALE = 2.4f;
-    public static final float STANDARD_BRIDGE_DETAIL_MIN_SCALE = 1.5f;
+    public static final float STANDARD_BRIDGE_DETAIL_MIN_SCALE = 1.8f;
     public static final float AGGRESSIVE_BRIDGE_DETAIL_MIN_SCALE = 2.2f;
+
+    /** Idle multi-part turret preview collapse & shadow zoom thresholds (active firing/recoiling turrets always draw full parts). */
+    public static final float STANDARD_TURRET_FULL_PARTS_MIN_SCALE = 2.0f;
+    public static final float AGGRESSIVE_TURRET_FULL_PARTS_MIN_SCALE = 2.6f;
+    public static final float STANDARD_IDLE_TURRET_SHADOW_MIN_SCALE = 1.15f;
+    public static final float AGGRESSIVE_IDLE_TURRET_SHADOW_MIN_SCALE = 2.0f;
+
+    /** Multi-tile liquid basin (e.g. LandingPad 4x4 tiled liquid) single-sprite merge zoom thresholds. */
+    public static final float STANDARD_TILED_LIQUID_MIN_SCALE = 2.2f;
+    public static final float AGGRESSIVE_TILED_LIQUID_MIN_SCALE = 2.8f;
 
     /** Power laser end-cap zoom thresholds (collapses 3-primitive laser into 1 continuous line when zoomed out). */
     public static final float STANDARD_POWER_LASER_CAPS_MIN_SCALE = 1.6f;
@@ -223,6 +233,37 @@ public final class RenderOptimizationPolicy{
     public static boolean shouldDrawBlockCracks(int mode, boolean lod2, boolean highDensity){
         if(clampMode(mode) != MODE_AGGRESSIVE) return true;
         return lod2 && !highDensity;
+    }
+
+    /**
+     * Whether a completely stationary/idle multi-part turret may collapse its body/outline/parts
+     * into a single rotated {@code preview} sprite at mid/far zoom. Firing, recoiling, heating,
+     * or charging turrets always retain full animated parts.
+     */
+    public static boolean shouldSimplifyIdleTurret(int mode, float zoomScale, boolean highDensity){
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return false;
+        if(m == MODE_STANDARD) return zoomScale < STANDARD_TURRET_FULL_PARTS_MIN_SCALE;
+        return highDensity || zoomScale < AGGRESSIVE_TURRET_FULL_PARTS_MIN_SCALE;
+    }
+
+    /** Whether an idle simplified turret should still draw its drop shadow sprite. */
+    public static boolean shouldDrawIdleTurretShadow(int mode, float zoomScale, boolean highDensity){
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return true;
+        if(m == MODE_STANDARD) return zoomScale >= STANDARD_IDLE_TURRET_SHADOW_MIN_SCALE;
+        return !highDensity && zoomScale >= AGGRESSIVE_IDLE_TURRET_SHADOW_MIN_SCALE;
+    }
+
+    /**
+     * Whether multi-tile tiled fluid basins (e.g. 4x4 LandingPad = 16 sprites) should merge into
+     * a single scaled fluid sprite at mid/far zoom while preserving block z-order.
+     */
+    public static boolean shouldUseSimpleTiledLiquid(int mode, float zoomScale, boolean highDensity){
+        int m = clampMode(mode);
+        if(m == MODE_OFF) return false;
+        if(m == MODE_STANDARD) return zoomScale < STANDARD_TILED_LIQUID_MIN_SCALE;
+        return highDensity || zoomScale < AGGRESSIVE_TILED_LIQUID_MIN_SCALE;
     }
 
     /** AABB intersection test between a circle (x, y, radius) and viewport [minX, maxX] x [minY, maxY]. */

@@ -316,6 +316,18 @@ public final class RenderOptimizer{
         return RenderOptimizationPolicy.shouldSimplifyMultiDraw(getMode(), Lod.l2, isHighDensity());
     }
 
+    public static boolean shouldSimplifyIdleTurret(){
+        return RenderOptimizationPolicy.shouldSimplifyIdleTurret(getMode(), currentZoomScale, isHighDensity());
+    }
+
+    public static boolean shouldDrawIdleTurretShadow(){
+        return RenderOptimizationPolicy.shouldDrawIdleTurretShadow(getMode(), currentZoomScale, isHighDensity());
+    }
+
+    public static boolean shouldUseSimpleTiledLiquid(){
+        return RenderOptimizationPolicy.shouldUseSimpleTiledLiquid(getMode(), currentZoomScale, isHighDensity());
+    }
+
     public static void recordSavedDraws(int count){
         if(count > 0){
             savedDrawsThisFrame += count;

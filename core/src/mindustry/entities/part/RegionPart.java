@@ -142,9 +142,11 @@ public class RegionPart extends DrawPart{
 
             if(heat.found()){
                 float hprog = heatProgress.getClamp(params, clampProgress);
-                heatColor.write(Tmp.c1).a(hprog * heatColor.a);
-                Drawf.additive(heat, Tmp.c1, 1f, rx, ry, rot, turretShading ? turretHeatLayer : Draw.z() + heatLayerOffset, originX, originY);
-                if(heatLight) Drawf.light(rx, ry, light.found() ? light : heat, rot, Tmp.c1, heatLightOpacity * hprog);
+                if(hprog > 0.00001f){
+                    heatColor.write(Tmp.c1).a(hprog * heatColor.a);
+                    Drawf.additive(heat, Tmp.c1, 1f, rx, ry, rot, turretShading ? turretHeatLayer : Draw.z() + heatLayerOffset, originX, originY);
+                    if(heatLight) Drawf.light(rx, ry, light.found() ? light : heat, rot, Tmp.c1, heatLightOpacity * hprog);
+                }
             }
 
             Draw.xscl *= sign;

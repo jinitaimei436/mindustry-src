@@ -207,7 +207,22 @@ public class LandingPad extends Block{
                 Draw.color(bottomColor);
                 Fill.square(x, y, size * tilesize/2f - liquidPad);
                 Draw.color();
-                LiquidBlock.drawTiledFrames(block.size, x, y, liquidPad, liquidPad, liquidPad, liquidPad, consumeLiquid, liquids.get(consumeLiquid) / liquidCapacity);
+
+                float liquidFrac = liquids.get(consumeLiquid) / liquidCapacity;
+                if(liquidFrac >= 1f / 255f){
+                    if(RenderOptimizer.shouldUseSimpleTiledLiquid() && size > 1){
+                        float innerSize = size * tilesize - liquidPad * 2f;
+                        if(innerSize > 0f){
+                            TextureRegion fluidRegion = renderer.fluidFrames[consumeLiquid.gas ? 1 : 0][consumeLiquid.getAnimationFrame()];
+                            Draw.color(consumeLiquid.color, liquidFrac * consumeLiquid.color.a);
+                            Draw.rect(fluidRegion, x, y, innerSize, innerSize);
+                            Draw.color();
+                            RenderOptimizer.recordSavedDraws(size * size - 1);
+                        }
+                    }else{
+                        LiquidBlock.drawTiledFrames(block.size, x, y, liquidPad, liquidPad, liquidPad, liquidPad, consumeLiquid, liquidFrac);
+                    }
+                }
             }
 
             super.draw();

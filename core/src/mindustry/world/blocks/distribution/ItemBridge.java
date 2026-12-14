@@ -63,6 +63,7 @@ public class ItemBridge extends Block{
         diagonalConfigInventory = true;
         priority = TargetPriority.transport;
         delayLandingConfig = true;
+        drawCached = true;
 
         //point2 config is relative
         config(Point2.class, (ItemBridgeBuild tile, Point2 i) -> tile.link = Point2.pack(i.x + tile.tileX(), i.y + tile.tileY()));
@@ -640,9 +641,12 @@ public class ItemBridge extends Block{
         }
 
         @Override
-        public void draw(){
+        public void drawCached(){
             super.draw();
+        }
 
+        @Override
+        public void draw(){
             if(Mathf.zero(Renderer.bridgeOpacity)) return;
 
             Tile other = resolveValidLink();

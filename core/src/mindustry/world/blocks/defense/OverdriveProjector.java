@@ -43,6 +43,7 @@ public class OverdriveProjector extends Block{
         envEnabled |= Env.space;
         ambientSound = Sounds.loopCircuit;
         ambientSoundVolume = 0.13f;
+        drawCached = true;
     }
 
     @Override
@@ -134,9 +135,12 @@ public class OverdriveProjector extends Block{
         }
 
         @Override
-        public void draw(){
+        public void drawCached(){
             super.draw();
+        }
 
+        @Override
+        public void draw(){
             if(!RenderOptimizer.shouldDrawProjectorOverlay()){
                 if(Lod.l2) RenderOptimizer.recordSavedDraws(5);
                 return;
